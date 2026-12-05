@@ -1,0 +1,1172 @@
+{
+  "version": "1.0.0",
+  "capabilities": [
+    {
+      "id": "display_catalog",
+      "name": "Display & Catalog",
+      "semanticDescription": "Informational pages, sitemap structure, page count, product or service listings, and visual/reference direction.",
+      "defaultActor": "customer",
+      "supportsActorExclusion": false,
+      "entryDecisionIds": ["catalog_scope", "visual_references"],
+      "keywords": ["website", "pages", "landing", "catalog", "menu", "services", "products", "portfolio", "gallery"]
+    },
+    {
+      "id": "capture",
+      "name": "Lead & Data Capture",
+      "semanticDescription": "Contact forms, inquiry forms, quote requests, lead capture fields, submission routing, and confirmation behavior.",
+      "defaultActor": "customer",
+      "supportsActorExclusion": false,
+      "entryDecisionIds": ["capture_fields", "capture_destination", "capture_confirmation"],
+      "keywords": ["contact form", "form", "inquiry", "lead", "newsletter", "signup", "submit", "intake"]
+    },
+    {
+      "id": "booking",
+      "name": "Booking & Scheduling",
+      "semanticDescription": "Appointment requests, live time-slot reservations, hybrid approval flows, staff scheduling, and optional deposit discovery.",
+      "defaultActor": "customer",
+      "supportsActorExclusion": true,
+      "entryDecisionIds": ["booking_workflow", "booking_deposit"],
+      "keywords": ["appointment", "booking", "schedule", "reserve", "reservation", "slot", "calendar", "salon"]
+    },
+    {
+      "id": "orders",
+      "name": "Orders & Fulfillment",
+      "semanticDescription": "Cart or direct order workflows, delivery versus pickup/collection fulfillment, and order status notifications.",
+      "defaultActor": "customer",
+      "supportsActorExclusion": true,
+      "entryDecisionIds": ["order_workflow", "order_fulfillment", "order_status_updates"],
+      "keywords": ["order", "cart", "checkout", "delivery", "pickup", "shipping", "fulfillment", "store"]
+    },
+    {
+      "id": "payments",
+      "name": "Payments & Billing",
+      "semanticDescription": "Online payment requirements, payment gateway ownership, deposits, invoicing, and refund or cancellation policies.",
+      "defaultActor": "customer",
+      "supportsActorExclusion": true,
+      "entryDecisionIds": ["payment_requirement"],
+      "keywords": ["payment", "pay", "stripe", "checkout", "invoice", "deposit", "refund", "billing", "card"]
+    },
+    {
+      "id": "access",
+      "name": "Access & Authentication",
+      "semanticDescription": "Actor-scoped login and permissions separating customer accounts or guest flows from staff and admin authentication.",
+      "defaultActor": "customer",
+      "supportsActorExclusion": true,
+      "entryDecisionIds": ["customer_authentication", "staff_authentication"],
+      "keywords": ["account", "accounts", "login", "sign in", "register", "auth", "permissions", "role", "guest"]
+    },
+    {
+      "id": "admin",
+      "name": "Admin & Operations",
+      "semanticDescription": "Staff roles, operational dashboards or queues for handling requests/orders, and authorized staff access.",
+      "defaultActor": "admin",
+      "supportsActorExclusion": true,
+      "entryDecisionIds": ["admin_roles_permissions", "admin_operational_handling"],
+      "keywords": ["admin", "dashboard", "staff", "backoffice", "manage", "approve", "portal", "moderation"]
+    },
+    {
+      "id": "content",
+      "name": "Content, Assets & Hosting",
+      "semanticDescription": "Ownership of copywriting, logos/images, brand guidelines, domain/hosting setup, and post-launch editing ownership.",
+      "defaultActor": "client",
+      "supportsActorExclusion": false,
+      "entryDecisionIds": ["content_copy_source", "content_visual_assets", "hosting_and_domain", "ongoing_editing_ownership"],
+      "keywords": ["logo", "copy", "text", "photos", "images", "brand", "domain", "hosting", "cms"]
+    }
+  ],
+  "decisions": [
+    {
+      "id": "target_deadline",
+      "isBaseline": true,
+      "actor": "general",
+      "owner": "client",
+      "priority": "Blocker",
+      "field": "target_deadline",
+      "mergeGroup": "timeline",
+      "question": "What is the exact target calendar date or launch milestone for this project?",
+      "reason": "Ambiguous or missing timelines cannot be scheduled or committed without a concrete target date.",
+      "options": [
+        {
+          "id": "fixed_date",
+          "label": "Fixed calendar date",
+          "description": "A firm launch date or event deadline provided by the client."
+        },
+        {
+          "id": "flexible_window",
+          "label": "Flexible target window",
+          "description": "An approximate target week or month with room to adjust."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided / client to confirm",
+          "description": "Deadline remains open until the client confirms availability.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["fixed_date", "flexible_window"],
+        ["fixed_date", "undecided"],
+        ["flexible_window", "undecided"]
+      ]
+    },
+    {
+      "id": "primary_scope_boundaries",
+      "isBaseline": true,
+      "actor": "general",
+      "owner": "shared",
+      "priority": "Blocker",
+      "field": "primary_scope_boundaries",
+      "question": "Which core pages, screens, and user flows are in v1 scope versus explicitly out of scope?",
+      "reason": "Unbounded project requests require explicit scope boundaries before design or implementation starts.",
+      "options": [
+        {
+          "id": "single_landing",
+          "label": "Single focused page / flow",
+          "description": "One primary page or focused entry workflow."
+        },
+        {
+          "id": "multi_page_site",
+          "label": "Multi-page site",
+          "description": "Defined set of informational pages with agreed navigation."
+        },
+        {
+          "id": "interactive_workflow",
+          "label": "Interactive workflow app",
+          "description": "Multi-step interactive client or customer workflow."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Core v1 boundaries still need client confirmation.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["single_landing", "multi_page_site"],
+        ["single_landing", "undecided"],
+        ["multi_page_site", "undecided"],
+        ["interactive_workflow", "undecided"]
+      ]
+    },
+    {
+      "id": "content_ownership",
+      "isBaseline": true,
+      "actor": "client",
+      "owner": "client",
+      "priority": "Important",
+      "field": "content_ownership",
+      "mergeGroup": "content_assets",
+      "question": "Who is providing the final text copy, images, and brand assets, and when will they be delivered?",
+      "reason": "Missing content and brand assets are a primary cause of launch delays and scope creep.",
+      "options": [
+        {
+          "id": "client_provides_all",
+          "label": "Client provides all copy & assets",
+          "description": "Client supplies final copy, photos, and branding before build completion."
+        },
+        {
+          "id": "builder_placeholder_copy",
+          "label": "Builder drafts initial copy; client supplies brand assets",
+          "description": "Builder drafts starter copy while client provides logo and core media."
+        },
+        {
+          "id": "shared_ownership",
+          "label": "Shared / phased delivery",
+          "description": "Responsibilities split per section with agreed delivery dates."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Asset and copy ownership remains open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["client_provides_all", "undecided"],
+        ["builder_placeholder_copy", "undecided"]
+      ]
+    },
+    {
+      "id": "definition_of_done",
+      "isBaseline": true,
+      "actor": "shared",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "definition_of_done",
+      "question": "What acceptance criteria or launch milestone defines this project as complete?",
+      "reason": "Clear acceptance criteria prevent open-ended revisions at handoff.",
+      "options": [
+        {
+          "id": "staging_signoff",
+          "label": "Client sign-off on staging preview",
+          "description": "Complete once approved on a staging URL."
+        },
+        {
+          "id": "production_launch",
+          "label": "Deployed live on client domain",
+          "description": "Complete once deployed to production and smoke-tested."
+        },
+        {
+          "id": "other",
+          "label": "Other acceptance criteria",
+          "description": "Custom handoff or testing criteria defined with the client.",
+          "isOpenEnded": true
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Completion criteria not yet defined.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["staging_signoff", "undecided"],
+        ["production_launch", "undecided"]
+      ]
+    },
+    {
+      "id": "catalog_scope",
+      "capabilityId": "display_catalog",
+      "actor": "customer",
+      "owner": "builder",
+      "priority": "Important",
+      "field": "catalog_scope",
+      "question": "Which exact pages or service/product listings should be displayed, and what details does each item need?",
+      "reason": "Page count, sitemap structure, and listing depth directly determine build scope.",
+      "options": [
+        {
+          "id": "fixed_pages",
+          "label": "Fixed page list",
+          "description": "Explicitly enumerated pages (e.g., Home, Services, Contact)."
+        },
+        {
+          "id": "service_listing",
+          "label": "Service or product listing",
+          "description": "Structured list of offerings with descriptions and optional pricing."
+        },
+        {
+          "id": "filterable_catalog",
+          "label": "Filterable/searchable catalog",
+          "description": "Multi-category listing with filtering or search controls."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Sitemap and listing structure remain unconfirmed.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["fixed_pages", "undecided"],
+        ["service_listing", "undecided"],
+        ["filterable_catalog", "undecided"]
+      ]
+    },
+    {
+      "id": "visual_references",
+      "capabilityId": "display_catalog",
+      "actor": "client",
+      "owner": "client",
+      "priority": "Clarification",
+      "field": "visual_references",
+      "mergeGroup": "visual_style",
+      "question": "Do you have 2-3 reference websites, brand colors, or layout preferences to clarify the visual style?",
+      "reason": "Subjective terms like 'modern' mean different things to different stakeholders without concrete references.",
+      "options": [
+        {
+          "id": "client_provides_refs",
+          "label": "Client provides reference links",
+          "description": "Client shares 2-3 example sites or moodboard links."
+        },
+        {
+          "id": "existing_brand_guide",
+          "label": "Follow existing brand guidelines",
+          "description": "Style follows supplied logo, colors, and typography."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Visual direction not yet specified.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "capture_fields",
+      "capabilityId": "capture",
+      "actor": "customer",
+      "owner": "builder",
+      "priority": "Important",
+      "field": "capture_fields",
+      "question": "Which exact fields (and required vs. optional rules) should the form collect?",
+      "reason": "Form validation and schema depend on knowing exact fields upfront.",
+      "options": [
+        {
+          "id": "basic_contact",
+          "label": "Basic contact (Name, Email/Phone, Message)",
+          "description": "Standard 3-4 field contact intake."
+        },
+        {
+          "id": "custom_intake",
+          "label": "Custom structured intake fields",
+          "description": "Includes service selector, attachments, or conditional fields."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Exact form fields remain open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "capture_destination",
+      "capabilityId": "capture",
+      "actor": "staff",
+      "owner": "builder",
+      "priority": "Blocker",
+      "field": "capture_destination",
+      "allowMultiple": true,
+      "question": "Where should submitted form entries be sent or stored (e.g., specific email inbox, spreadsheet, or CRM)?",
+      "reason": "A form cannot be wired end-to-end without a verified destination and recipient.",
+      "options": [
+        {
+          "id": "email_forward",
+          "label": "Forward to staff email inbox",
+          "description": "Send each submission to a designated recipient email address."
+        },
+        {
+          "id": "sheet_or_db_log",
+          "label": "Log to spreadsheet or lightweight table",
+          "description": "Store submissions in a structured sheet or staff view."
+        },
+        {
+          "id": "crm_webhook",
+          "label": "External CRM / webhook integration",
+          "description": "Send leads to an existing CRM via API or webhook."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Destination still to be confirmed.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["email_forward", "undecided"],
+        ["sheet_or_db_log", "undecided"],
+        ["crm_webhook", "undecided"]
+      ]
+    },
+    {
+      "id": "capture_confirmation",
+      "capabilityId": "capture",
+      "actor": "customer",
+      "owner": "builder",
+      "priority": "Clarification",
+      "field": "capture_confirmation",
+      "question": "What confirmation message or auto-reply should the user see after submitting the form?",
+      "reason": "Clarifies user feedback and whether automated confirmation emails are expected.",
+      "options": [
+        {
+          "id": "inline_message",
+          "label": "On-screen confirmation message",
+          "description": "Simple confirmation banner after submission."
+        },
+        {
+          "id": "auto_reply_email",
+          "label": "On-screen message + email auto-reply",
+          "description": "Includes automated confirmation email to the submitter."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Confirmation behavior open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "booking_workflow",
+      "capabilityId": "booking",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Blocker",
+      "field": "booking_workflow",
+      "question": "How should bookings be processed: manual staff approval of requests, instant live slot reservations, or a hybrid?",
+      "reason": "This single decision determines whether real-time calendar inventory, conflict locking, or a staff approval queue must be built.",
+      "options": [
+        {
+          "id": "manual_approval",
+          "label": "Manual staff approval",
+          "description": "Customer submits an appointment request; staff review and confirm offline or in a queue.",
+          "activatesDecisions": ["staff_approval", "request_form_fields"],
+          "suppressesDecisions": ["slot_availability", "reservation_state", "booking_conflict_handling"],
+          "potentialDeliverables": [
+            "Appointment request submission form",
+            "Staff request notification & manual approval workflow"
+          ],
+          "potentialDependencies": [
+            "Staff process and SLA for confirming incoming appointment requests"
+          ]
+        },
+        {
+          "id": "live_reservation",
+          "label": "Live slot reservation",
+          "description": "Customers see real-time open slots and reserve confirmed times automatically.",
+          "activatesDecisions": ["slot_availability", "reservation_state", "booking_conflict_handling"],
+          "suppressesDecisions": ["staff_approval"],
+          "potentialDeliverables": [
+            "Real-time availability slot picker",
+            "Persistent reservation state & double-booking prevention"
+          ],
+          "potentialDependencies": [
+            "Confirmed working hours, buffer times, and staff capacity rules"
+          ]
+        },
+        {
+          "id": "hybrid",
+          "label": "Hybrid (slots + selective approval)",
+          "description": "Customers pick from available slots while selected services or rules still require staff approval.",
+          "activatesDecisions": ["slot_availability", "staff_approval", "service_specific_approval"],
+          "suppressesDecisions": [],
+          "potentialDeliverables": [
+            "Time-slot availability display",
+            "Staff approval queue for flagged bookings",
+            "Per-service auto-confirm vs. manual approval rules"
+          ],
+          "potentialDependencies": [
+            "Service-by-service approval matrix and availability schedule"
+          ]
+        },
+        {
+          "id": "other",
+          "label": "Other custom workflow",
+          "description": "Client uses an external booking tool or custom process to be specified.",
+          "activatesDecisions": [],
+          "suppressesDecisions": [],
+          "isOpenEnded": true
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Keep booking implementation open until the client decides.",
+          "activatesDecisions": [],
+          "suppressesDecisions": [],
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["manual_approval", "live_reservation"],
+        ["manual_approval", "hybrid"],
+        ["live_reservation", "hybrid"],
+        ["manual_approval", "other"],
+        ["live_reservation", "other"],
+        ["hybrid", "other"],
+        ["manual_approval", "undecided"],
+        ["live_reservation", "undecided"],
+        ["hybrid", "undecided"],
+        ["other", "undecided"]
+      ]
+    },
+    {
+      "id": "staff_approval",
+      "capabilityId": "booking",
+      "actor": "staff",
+      "owner": "builder",
+      "priority": "Important",
+      "field": "staff_approval",
+      "dependsOn": [
+        {
+          "decisionId": "booking_workflow",
+          "optionIds": ["manual_approval", "hybrid"]
+        }
+      ],
+      "question": "How should staff review and approve or decline incoming booking requests (email workflow vs. staff portal)?",
+      "reason": "Manual and hybrid booking workflows require a defined staff review channel.",
+      "options": [
+        {
+          "id": "email_or_calendar_manual",
+          "label": "Email / phone follow-up",
+          "description": "Staff receive request alerts and confirm directly with the customer."
+        },
+        {
+          "id": "staff_queue_portal",
+          "label": "Staff dashboard approval queue",
+          "description": "Authenticated staff view pending requests and click approve/decline.",
+          "activatesDecisions": ["staff_authentication"]
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Staff approval channel to be confirmed.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["email_or_calendar_manual", "undecided"],
+        ["staff_queue_portal", "undecided"]
+      ]
+    },
+    {
+      "id": "request_form_fields",
+      "capabilityId": "booking",
+      "actor": "customer",
+      "owner": "builder",
+      "priority": "Important",
+      "field": "request_form_fields",
+      "dependsOn": [
+        {
+          "decisionId": "booking_workflow",
+          "optionIds": ["manual_approval"]
+        }
+      ],
+      "question": "Which fields should the appointment request form ask for (e.g., service, preferred date/time window, phone/email)?",
+      "reason": "Manual approval requests need preferred time windows and contact fields rather than rigid slot locks.",
+      "options": [
+        {
+          "id": "service_date_contact",
+          "label": "Service + preferred window + contact info",
+          "description": "Collects desired service, preferred day/time range, and contact details."
+        },
+        {
+          "id": "with_staff_preference",
+          "label": "Includes preferred staff member & notes",
+          "description": "Adds optional specialist selection and customer notes."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Request fields to be confirmed.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "slot_availability",
+      "capabilityId": "booking",
+      "actor": "staff",
+      "owner": "shared",
+      "priority": "Blocker",
+      "field": "slot_availability",
+      "dependsOn": [
+        {
+          "decisionId": "booking_workflow",
+          "optionIds": ["live_reservation", "hybrid"]
+        }
+      ],
+      "question": "What are the business hours, appointment durations, buffer times, and holiday rules defining available slots?",
+      "reason": "Live or hybrid slot display cannot calculate bookable times without explicit schedule rules.",
+      "options": [
+        {
+          "id": "fixed_business_hours",
+          "label": "Fixed weekly hours & slot duration",
+          "description": "Static recurring schedule with uniform slot intervals."
+        },
+        {
+          "id": "staff_or_calendar_sync",
+          "label": "Per-staff schedules / external calendar sync",
+          "description": "Availability varies by staff member or external calendar."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Availability schedule rules to be confirmed.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "reservation_state",
+      "capabilityId": "booking",
+      "actor": "general",
+      "owner": "builder",
+      "priority": "Blocker",
+      "field": "reservation_state",
+      "dependsOn": [
+        {
+          "decisionId": "booking_workflow",
+          "optionIds": ["live_reservation"]
+        }
+      ],
+      "question": "Where will live reservation state be stored and kept synchronized (internal database vs. external booking system)?",
+      "reason": "Live reservations require persistent shared state so slots become unavailable once booked.",
+      "options": [
+        {
+          "id": "managed_db",
+          "label": "Built-in reservation database",
+          "description": "Application manages slot state directly."
+        },
+        {
+          "id": "external_provider",
+          "label": "External booking provider / API",
+          "description": "Integrates with an existing scheduling provider."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Reservation persistence strategy open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "booking_conflict_handling",
+      "capabilityId": "booking",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "booking_conflict_handling",
+      "dependsOn": [
+        {
+          "decisionId": "booking_workflow",
+          "optionIds": ["live_reservation"]
+        }
+      ],
+      "question": "How should double-bookings, cancellations, and rescheduling windows be handled?",
+      "reason": "Live reservations require clear concurrency and cancellation policies.",
+      "options": [
+        {
+          "id": "lock_on_confirm",
+          "label": "Atomic slot lock + manual cancellation contact",
+          "description": "Prevents double booking; customers call/email to reschedule."
+        },
+        {
+          "id": "self_service_reschedule",
+          "label": "Atomic lock + self-service cancel/reschedule link",
+          "description": "Includes token link for customer cancellations within cutoff hours."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Conflict and cancellation rules open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "service_specific_approval",
+      "capabilityId": "booking",
+      "actor": "staff",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "service_specific_approval",
+      "dependsOn": [
+        {
+          "decisionId": "booking_workflow",
+          "optionIds": ["hybrid"]
+        }
+      ],
+      "question": "Which services auto-confirm immediately versus requiring manual staff approval?",
+      "reason": "Hybrid workflows need explicit routing rules per service or appointment type.",
+      "options": [
+        {
+          "id": "rule_by_service",
+          "label": "Configured per service",
+          "description": "Specific services require approval while standard services auto-confirm."
+        },
+        {
+          "id": "rule_by_lead_time",
+          "label": "Configured by lead time / same-day",
+          "description": "Same-day or custom requests require approval."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Hybrid routing rules open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "booking_deposit",
+      "capabilityId": "booking",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Clarification",
+      "field": "booking_deposit",
+      "question": "Is booking free of upfront payment, or is an optional/required deposit needed?",
+      "reason": "Neutral discovery check to verify whether online payments are actually needed or not.",
+      "options": [
+        {
+          "id": "no_deposit",
+          "label": "No upfront deposit",
+          "description": "Customers pay in person or no payment is collected online."
+        },
+        {
+          "id": "optional_deposit",
+          "label": "Optional deposit for select services",
+          "description": "Only specific high-value appointments require a deposit.",
+          "activatesDecisions": ["payment_requirement"]
+        },
+        {
+          "id": "required_deposit",
+          "label": "Required deposit for all bookings",
+          "description": "Every booking collects a deposit upfront.",
+          "activatesDecisions": ["payment_requirement"]
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Deposit policy open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["no_deposit", "optional_deposit"],
+        ["no_deposit", "required_deposit"],
+        ["optional_deposit", "required_deposit"],
+        ["no_deposit", "undecided"],
+        ["required_deposit", "undecided"]
+      ]
+    },
+    {
+      "id": "order_workflow",
+      "capabilityId": "orders",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Blocker",
+      "field": "order_workflow",
+      "question": "How should customers place orders (multi-item cart, single-item order form, or quote request)?",
+      "reason": "Order state and inventory assumptions differ substantially across cart vs. order-request flows.",
+      "options": [
+        {
+          "id": "multi_item_cart",
+          "label": "Multi-item cart",
+          "description": "Customers add multiple items with quantities before submitting."
+        },
+        {
+          "id": "single_order_form",
+          "label": "Single-item / custom order request",
+          "description": "Direct order form without persistent shopping cart."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Order entry workflow open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["multi_item_cart", "single_order_form"],
+        ["multi_item_cart", "undecided"],
+        ["single_order_form", "undecided"]
+      ]
+    },
+    {
+      "id": "order_fulfillment",
+      "capabilityId": "orders",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "order_fulfillment",
+      "allowMultiple": true,
+      "question": "Which fulfillment methods are supported (shipping/delivery, local pickup/collection, or digital delivery)?",
+      "reason": "Determines whether address capture, delivery zones, or pickup scheduling must be built.",
+      "options": [
+        {
+          "id": "delivery",
+          "label": "Shipping / local delivery",
+          "description": "Collects delivery address and shipping rules."
+        },
+        {
+          "id": "pickup_collection",
+          "label": "In-store pickup / collection",
+          "description": "Customer picks up from a designated location."
+        },
+        {
+          "id": "digital",
+          "label": "Digital fulfillment",
+          "description": "Files or access delivered electronically."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Fulfillment options open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["delivery", "undecided"],
+        ["pickup_collection", "undecided"],
+        ["digital", "undecided"]
+      ]
+    },
+    {
+      "id": "order_status_updates",
+      "capabilityId": "orders",
+      "actor": "staff",
+      "owner": "builder",
+      "priority": "Clarification",
+      "field": "order_status_updates",
+      "question": "What order confirmation and status updates should customers and staff receive?",
+      "reason": "Clarifies whether automated status tracking or simple order confirmation notices are needed.",
+      "options": [
+        {
+          "id": "confirmation_only",
+          "label": "Confirmation receipt only",
+          "description": "Immediate confirmation after order submission."
+        },
+        {
+          "id": "full_status_tracking",
+          "label": "Multi-stage status updates",
+          "description": "Updates for received, preparing, ready/shipped, completed."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Notification rules open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "payment_requirement",
+      "capabilityId": "payments",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Blocker",
+      "field": "payment_requirement",
+      "question": "Is online payment checkout required at launch, or will payments be handled via invoice or in person?",
+      "reason": "Online checkout introduces gateway compliance, webhooks, and refund handling.",
+      "options": [
+        {
+          "id": "online_checkout",
+          "label": "Online card/wallet checkout",
+          "description": "Customers pay online via a payment processor.",
+          "activatesDecisions": ["payment_gateway", "refund_cancellation_policy"]
+        },
+        {
+          "id": "invoice_or_offline",
+          "label": "Offline or invoice payment",
+          "description": "Payments happen in person or via manual invoice.",
+          "activatesDecisions": ["refund_cancellation_policy"]
+        },
+        {
+          "id": "no_online_payment",
+          "label": "No payment flow needed",
+          "description": "No money changes hands through the application."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Payment model open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["online_checkout", "no_online_payment"],
+        ["online_checkout", "invoice_or_offline"],
+        ["online_checkout", "undecided"],
+        ["no_online_payment", "undecided"]
+      ]
+    },
+    {
+      "id": "payment_gateway",
+      "capabilityId": "payments",
+      "actor": "client",
+      "owner": "client",
+      "priority": "Important",
+      "field": "payment_gateway",
+      "dependsOn": [
+        {
+          "decisionId": "payment_requirement",
+          "optionIds": ["online_checkout"]
+        }
+      ],
+      "question": "Which payment provider (e.g., Stripe, Razorpay, PayPal) will be used, and does the client already have a merchant account?",
+      "reason": "Merchant credentials and KYC readiness are client dependencies that can block payment integration.",
+      "options": [
+        {
+          "id": "stripe",
+          "label": "Stripe",
+          "description": "Client provides Stripe merchant account keys."
+        },
+        {
+          "id": "razorpay_or_local",
+          "label": "Razorpay / regional gateway",
+          "description": "Client provides regional payment gateway credentials."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Payment gateway selection open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "refund_cancellation_policy",
+      "capabilityId": "payments",
+      "actor": "customer",
+      "owner": "client",
+      "priority": "Important",
+      "field": "refund_cancellation_policy",
+      "dependsOn": [
+        {
+          "decisionId": "payment_requirement",
+          "optionIds": ["online_checkout", "invoice_or_offline"]
+        }
+      ],
+      "question": "What refund, cancellation, and dispute policy should apply to paid bookings or orders?",
+      "reason": "Required both for customer disclosure and refund flow implementation.",
+      "options": [
+        {
+          "id": "manual_refund_policy",
+          "label": "Staff-processed refunds with stated cutoff",
+          "description": "Refunds handled manually in merchant dashboard per policy."
+        },
+        {
+          "id": "automated_cutoff_refund",
+          "label": "Automated refund within cutoff window",
+          "description": "System issues refunds automatically before cutoff."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Refund rules open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "customer_authentication",
+      "capabilityId": "access",
+      "actor": "customer",
+      "owner": "builder",
+      "priority": "Blocker",
+      "field": "customer_authentication",
+      "suppressedWhenActorExcluded": true,
+      "question": "Should customers use a completely guest flow, optional accounts, or mandatory account login?",
+      "reason": "Customer authentication dramatically alters user journeys, security requirements, and state storage.",
+      "options": [
+        {
+          "id": "guest_only",
+          "label": "Guest flow only (no customer accounts)",
+          "description": "Customers complete actions without creating accounts."
+        },
+        {
+          "id": "optional_account",
+          "label": "Optional customer accounts",
+          "description": "Guest flow allowed alongside optional sign-in."
+        },
+        {
+          "id": "required_account",
+          "label": "Mandatory customer accounts",
+          "description": "Customers must register and log in to proceed."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Customer account requirement open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["guest_only", "required_account"],
+        ["guest_only", "optional_account"],
+        ["guest_only", "undecided"],
+        ["required_account", "undecided"]
+      ]
+    },
+    {
+      "id": "staff_authentication",
+      "capabilityId": "access",
+      "actor": "staff",
+      "owner": "builder",
+      "priority": "Important",
+      "field": "staff_authentication",
+      "suppressedWhenActorExcluded": false,
+      "question": "How should staff or admins authenticate to access operational views or approve requests?",
+      "reason": "Even when customer accounts are excluded, staff and admin operations still require protected access.",
+      "options": [
+        {
+          "id": "staff_password_or_sso",
+          "label": "Staff login (email/password or SSO)",
+          "description": "Protected staff/admin login for internal tools."
+        },
+        {
+          "id": "magic_link_or_external",
+          "label": "Magic link or existing workspace tool",
+          "description": "Staff act via secure single-use links or external inbox."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Staff authentication method open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "admin_roles_permissions",
+      "capabilityId": "admin",
+      "actor": "admin",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "admin_roles_permissions",
+      "question": "Which staff or admin roles exist, and what permissions does each role require?",
+      "reason": "Defines authorization boundaries across admin and operational staff views.",
+      "options": [
+        {
+          "id": "single_admin",
+          "label": "Single owner/admin role",
+          "description": "All authorized staff share one operational role."
+        },
+        {
+          "id": "multi_role",
+          "label": "Multiple roles (e.g., Owner + Staff)",
+          "description": "Separate permissions for staff handling vs. owner settings."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Role matrix open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "admin_operational_handling",
+      "capabilityId": "admin",
+      "actor": "staff",
+      "owner": "builder",
+      "priority": "Important",
+      "field": "admin_operational_handling",
+      "question": "What daily actions must staff perform in the admin dashboard (view, filter, approve, export)?",
+      "reason": "Prevents building either an underpowered inbox or an overbuilt backoffice suite.",
+      "options": [
+        {
+          "id": "basic_queue",
+          "label": "Simple view & status update queue",
+          "description": "List incoming items and mark status."
+        },
+        {
+          "id": "full_management",
+          "label": "Full CRUD + filtering + CSV export",
+          "description": "Manage records, schedules, and exports."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Operational handling requirements open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "content_copy_source",
+      "capabilityId": "content",
+      "actor": "client",
+      "owner": "client",
+      "priority": "Important",
+      "field": "content_copy_source",
+      "mergeGroup": "content_assets",
+      "question": "Who is supplying the written copy for each page or service description?",
+      "reason": "Copywriting delays frequently block final layout and launch.",
+      "options": [
+        {
+          "id": "client_copy",
+          "label": "Client supplies final copy",
+          "description": "Client writes and delivers page text."
+        },
+        {
+          "id": "builder_copy",
+          "label": "Builder drafts starter copy for review",
+          "description": "Builder drafts initial copy from client notes."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Copy source open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "content_visual_assets",
+      "capabilityId": "content",
+      "actor": "client",
+      "owner": "client",
+      "priority": "Important",
+      "field": "content_visual_assets",
+      "mergeGroup": "content_assets",
+      "question": "Which brand assets (logo, photos, brand guide) will the client deliver, and in what format?",
+      "reason": "Clarifies asset delivery dependencies separate from builder tasks.",
+      "options": [
+        {
+          "id": "client_assets",
+          "label": "Client supplies logo and imagery",
+          "description": "Client delivers logo and media files."
+        },
+        {
+          "id": "stock_supplemented",
+          "label": "Client supplies logo; stock media used as needed",
+          "description": "Client provides brand logo; licensed stock fills photo gaps."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Asset ownership open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "hosting_and_domain",
+      "capabilityId": "content",
+      "actor": "client",
+      "owner": "shared",
+      "priority": "Clarification",
+      "field": "hosting_and_domain",
+      "question": "Does the client already own a domain and hosting account, or does deployment/DNS setup need to be arranged?",
+      "reason": "Domain registrar access and hosting ownership are frequent launch-day bottlenecks.",
+      "options": [
+        {
+          "id": "client_domain_ready",
+          "label": "Client owns domain & provides DNS access",
+          "description": "Domain already registered; DNS updated at launch."
+        },
+        {
+          "id": "needs_domain_setup",
+          "label": "Domain/hosting setup needed",
+          "description": "Client needs guidance registering a domain and setting up hosting."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Domain and hosting ownership open.",
+          "isOpenEnded": true
+        }
+      ]
+    },
+    {
+      "id": "ongoing_editing_ownership",
+      "capabilityId": "content",
+      "actor": "staff",
+      "owner": "shared",
+      "priority": "Clarification",
+      "field": "ongoing_editing_ownership",
+      "question": "After launch, will the client team edit text/prices themselves (CMS) or request occasional developer updates?",
+      "reason": "Determines whether a CMS/admin editor is required or static content suffices.",
+      "options": [
+        {
+          "id": "static_dev_updates",
+          "label": "Developer-managed updates (no CMS)",
+          "description": "Content changes rarely and is updated via code."
+        },
+        {
+          "id": "client_cms",
+          "label": "Client self-service editing (CMS)",
+          "description": "Requires editable content interface for client staff."
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Post-launch editing needs open.",
+          "isOpenEnded": true
+        }
+      ]
+    }
+  ]
+}

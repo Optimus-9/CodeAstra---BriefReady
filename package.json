@@ -1,0 +1,20 @@
+{
+  "name": "briefready",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "BriefReady — See the scope before you build",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.9"
+  }
+}
