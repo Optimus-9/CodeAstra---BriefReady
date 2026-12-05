@@ -1,47 +1,560 @@
 import { useEffect, useRef, useState } from 'react';
-import { responseSchema } from './components/mappingResponse';
 import { SAMPLE_REQUESTS } from './data/sampleRequests';
 import { MOCK_MAPPINGS } from './data/mockMappings';
 import { createManualMapping, evaluateProjectState, recordClientReply, resolveConflict } from './engine';
 import type { DraftBrief, EditableBriefField, ProjectState, RecordedReply, ScopeLensSelection, SemanticMappingCandidate, UserItemOverride } from './types/brief';
 import { Brief, Heading, Manual, Notice, Panel, PROVIDER_DISCLOSURE, Questions, Review, ScopeLens, type ManualSelection } from './components/Workspace';
+import { CLIENT_REQUEST_TIMEOUT_MS, getMapRequestBodyBytes, MAX_REQUEST_BODY_BYTES, MAX_REQUEST_CODE_UNITS, submitMapRequest, validateMapRequestInput } from './utils/mapRequest';
+import { CONSENT_CHECKBOX_LABEL, ELIGIBILITY_NOTICE, GEMINI_TERMS_URL, PROVIDER_DISCLOSURE_PARAGRAPHS } from './utils/privacy';
 
-type View = 'intake'|'review'|'scope'|'questions'|'brief'|'manual';
-type Mode = 'fixture'|'live'|'manual';
+type View = 'intake' | 'review' | 'scope' | 'questions' | 'brief' | 'manual';
+type Mode = 'fixture' | 'live' | 'manual';
 type Session = { mapping: SemanticMappingCandidate; project: ProjectState; mode: Mode; overrides: UserItemOverride[] };
-const tabs: {id:View;label:string;icon:string;needsProject?:boolean}[] = [
-  {id:'intake',label:'Project Intake',icon:'▦'}, {id:'review',label:'Review Audit',icon:'▤',needsProject:true}, {id:'scope',label:'ScopeLens',icon:'◇',needsProject:true}, {id:'questions',label:'Questions & Replies',icon:'▱',needsProject:true}, {id:'brief',label:'Brief & Checklist',icon:'☑',needsProject:true}, {id:'manual',label:'Manual Mode',icon:'⊕'},
+
+const tabs: { id: View; label: string; icon: string; needsProject?: boolean }[] = [
+  { id: 'intake', label: 'Project Intake', icon: '▦' },
+  { id: 'review', label: 'Review Audit', icon: '▤', needsProject: true },
+  { id: 'scope', label: 'ScopeLens', icon: '◇', needsProject: true },
+  { id: 'questions', label: 'Questions & Replies', icon: '▱', needsProject: true },
+  { id: 'brief', label: 'Brief & Checklist', icon: '☑', needsProject: true },
+  { id: 'manual', label: 'Manual Mode', icon: '⊕' },
 ];
 
+export default function App() {
+  const [view, setView] = useState<View>('intake');
+  const [request, setRequest] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [session, setSession] = useState<Session | null>(null);
+  const [selections, setSelections] = useState<ScopeLensSelection>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [sessionId, setSessionId] = useState(0);
 
-export default function App(){
-  const [view,setView]=useState<View>('intake'); const [request,setRequest]=useState(''); const [consent,setConsent]=useState(false); const [session,setSession]=useState<Session|null>(null); const [selections,setSelections]=useState<ScopeLensSelection>({}); const [busy,setBusy]=useState(false); const [error,setError]=useState(''); const [notice,setNotice]=useState(''); const [sessionId,setSessionId]=useState(0);
-  const pending=useRef<AbortController|null>(null);const content=useRef<HTMLElement>(null);
-  const preset=SAMPLE_REQUESTS.find(p=>p.requestText===request); const valid=!!request.trim()&&request.length<=8000;
-  const project=session?.project;
-  const draftChanged=!!project && request!==project.originalRequest;
-  useEffect(()=>()=>{pending.current?.abort();pending.current=null;},[]);
-  function navigate(next:View){setView(next);requestAnimationFrame(()=>{content.current?.focus();window.scrollTo({top:0});});}
-  function cancelPending(){pending.current?.abort();pending.current=null;setBusy(false);}
-  function reset(){if(!window.confirm('Reset this session? This removes local drafts, analysis, replies, simulations and consent. It does not delete any data already sent to an external provider.'))return;cancelPending();setRequest('');setConsent(false);setSession(null);setSelections({});setError('');setNotice('');setSessionId(n=>n+1);navigate('intake');}
-  function changeRequest(s:string){cancelPending();setRequest(s);setConsent(false);setError('');}
-  function replaceAllowed(){return !session||window.confirm('Replace the analyzed project? Current review, replies, edits and simulations will be discarded if the new analysis succeeds.');}
-  function start(mapping:SemanticMappingCandidate,source:string,mode:Mode){const stored=structuredClone(mapping);const p=evaluateProjectState({originalRequest:source,mapping:structuredClone(stored),mappingMode:mode==='manual'?'manual':'ai'});setSession({mapping:stored,project:p,mode,overrides:[]});setSelections({});setConsent(false);setNotice('');setError('');setSessionId(n=>n+1);navigate('review');}
-  function offline(){if(!preset||busy||!replaceAllowed())return;try{start(MOCK_MAPPINGS[preset.id],request,'fixture');}catch{setError('The local engine could not evaluate this fixture. Your draft has been preserved.');}}
-  function manual(items:ManualSelection[]){if(!valid||busy||!replaceAllowed())return;try{start(createManualMapping(request,items),request,'manual');}catch{setError('The manual mapping could not be evaluated. Your draft has been preserved.');}}
-  async function analyze(){if(!valid||!consent||!PROVIDER_DISCLOSURE||pending.current||!replaceAllowed())return;const source=request;const controller=new AbortController();pending.current=controller;setBusy(true);setError('');let timedOut=false;const timer=window.setTimeout(()=>{timedOut=true;controller.abort();},30000);try{const response=await fetch('/api/map-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestText:source,consentGiven:true}),signal:controller.signal});if(pending.current!==controller)return;let raw:unknown;try{raw=await response.json();}catch{throw new Error('The API returned a non-JSON response. For local Vite development, use Offline Demo or Manual Mode.');}if(pending.current!==controller)return;const parsed=responseSchema.safeParse(raw);if(!parsed.success)throw new Error('The AI API response does not match the supported mapping contract. Your request is preserved. Retry after contract synchronization, or use Manual Mode.');if(!parsed.data.ok)throw new Error(`${parsed.data.errorCode}: ${parsed.data.message}`);if(!response.ok)throw new Error(`The AI service returned HTTP ${response.status}.`);start(parsed.data.mapping,source,'live');}catch(e){if(pending.current===controller){setError(timedOut?'The AI request timed out. Retry or use Manual Mode.':e instanceof Error?e.message:'Analysis failed. Retry or use Manual Mode.');}}finally{window.clearTimeout(timer);if(pending.current===controller){pending.current=null;setBusy(false);}}}
-  function recompute(current:Session,overrides:UserItemOverride[],edits:Partial<DraftBrief>){return evaluateProjectState({originalRequest:current.project.originalRequest,mapping:structuredClone(current.mapping),mappingMode:current.project.mappingMode,recordedReplies:current.project.recordedReplies,priorConflicts:current.project.conflicts,manualEdits:edits,userOverrides:overrides});}
-  function override(o:UserItemOverride){if(!session)return;try{const overrides=[...session.overrides.filter(x=>x.itemId!==o.itemId),o];const p=recompute(session,overrides,session.project.manualBriefEdits);setSession({...session,overrides,project:p});setSelections({});setNotice('Requirement review updated. Capability review still depends on the engine contract.');setError('');}catch{setError('The engine could not apply that review. No change was saved.');}}
-  function edit(k:EditableBriefField,v:string){if(!session)return false;try{const edits={...session.project.manualBriefEdits};if(v.trim())edits[k]=v;else delete edits[k];setSession({...session,project:recompute(session,session.overrides,edits)});setNotice('Draft wording updated; not new verified client evidence.');setError('');return true;}catch{setError('The engine could not apply the edit.');return false;}}
-  function reply(r:RecordedReply){if(!session)return false;try{const next=recordClientReply(session.project,r);setSession({...session,project:next});setSelections({});setNotice('Client reply recorded locally. Review the resulting requirements and conflicts.');setError('');return true;}catch{setError('The engine could not record this reply.');return false;}}
-  function conflict(id:string,action:'keep_original'|'supersede_with_reply'){if(!session)return;if(!window.confirm(action==='keep_original'?'Keep the original interpretation and record this conflict resolution?':'Supersede the original interpretation with the recorded client reply? The original source remains unchanged.'))return;try{setSession({...session,project:resolveConflict(session.project,id,action)});setSelections({});setNotice('Conflict resolution recorded. Recheck the updated scope.');setError('');}catch{setError('The engine could not resolve the conflict.');}}
-  return <div className="app"><a className="skip" href="#main-workspace">Skip to workspace</a><aside className="sidebar"><div className="brand"><span className="brand-mark" aria-hidden="true"><i/><i/><i/><i/></span>BriefReady<span className="brand-period">.</span></div><div className="workspace-label">WORKSPACE</div><nav aria-label="Workspace navigation">{tabs.map(t=><button key={t.id} className={`nav-item ${view===t.id?'active':''}`} aria-current={view===t.id?'page':undefined} disabled={t.needsProject&&!project} onClick={()=>navigate(t.id)}><span aria-hidden="true">{t.icon}</span>{t.label}</button>)}</nav><div className="sidebar-footer"><strong>See the scope before you build.</strong><p>Evidence first. Human review always.</p><button className="button" onClick={reset}>Start over</button></div></aside><div className="work"><header className="topbar"><span>Workspace <span className="muted">/</span> {tabs.find(t=>t.id===view)?.label}</span><div className="toolbar"><span className="session-label">{session?session.mode==='fixture'?'Offline fixture':session.mode==='manual'?'Manual session':'Live AI session':'New session'}</span><button className="button" onClick={reset}>Reset session</button></div></header><main id="main-workspace" ref={content} tabIndex={-1} className="workspace"><div role="status" aria-live="polite" className="status-region">{notice&&<Notice>{notice}<button className="link-button" onClick={()=>setNotice('')}>Dismiss</button></Notice>}</div>{error&&<Notice kind="error">{error}<div className="toolbar"><button className="link-button" onClick={()=>setError('')}>Dismiss</button>{view==='intake'&&request.trim()&&<button className="button" onClick={()=>navigate('manual')}>Use Manual Mode</button>}</div></Notice>}
-  {draftChanged&&(view==='intake'||view==='manual')&&<Notice kind="warning">The intake text differs from your analyzed project. Existing review, replies and brief remain unchanged until a new evaluation succeeds. <button className="link-button" onClick={()=>navigate('review')}>Return to analyzed project</button></Notice>}
-  {view==='intake'&&<><Heading eyebrow="01 / PROJECT INTAKE" title="Start with the request." subtitle="Turn a client message into an evidence-backed scope, decision map and clarification questions."/><div className="split intake-grid"><Panel title="What did your client ask for?"><label htmlFor="request">Client request</label><textarea id="request" rows={7} maxLength={8000} value={request} onChange={e=>changeRequest(e.target.value)} placeholder="Paste the original client request here…"/><div className="item-heading small muted"><span>{request.length} / 8,000 characters</span><button className="link-button" onClick={()=>changeRequest('')}>Clear text</button></div><h3>Try a sample request</h3><div className="preset-list">{SAMPLE_REQUESTS.map(p=><button key={p.id} className={`button preset ${preset?.id===p.id?'selected':''}`} aria-pressed={preset?.id===p.id} onClick={()=>changeRequest(p.requestText)}><strong>{p.title}</strong><small>{p.summary}</small></button>)}</div><Notice><strong>Privacy & AI consent</strong><p>Remove passwords, confidential information and identifying client details. Manual and offline demo modes use only local computation.</p>{PROVIDER_DISCLOSURE?<p>{PROVIDER_DISCLOSURE}</p>:<p><strong>Live AI unavailable:</strong> the provider disclosure has not been configured by the API owner.</p>}<label className="checkline"><input type="checkbox" checked={consent} disabled={!PROVIDER_DISCLOSURE||busy} onChange={e=>setConsent(e.target.checked)}/>I consent to sending this request to the configured AI provider for analysis.</label></Notice><div className="stack actions" aria-busy={busy}><button className="primary" disabled={!valid||!consent||!PROVIDER_DISCLOSURE||busy} onClick={()=>void analyze()}>{busy?'Analyzing…':'Analyze with AI →'}</button>{busy&&<><p role="status" className="small muted">Analyzing the consented request. Your original text will be preserved.</p><button className="button" onClick={()=>{cancelPending();setNotice('Analysis canceled. Your request is preserved.');}}>Cancel analysis</button></>}<button className="button selected" disabled={!preset||busy} onClick={offline}>Run Offline Demo (sample only)</button><button className="button" disabled={busy} onClick={()=>navigate('manual')}>Use Manual Mode</button></div><p className="small muted">Offline Demo uses the repository's pre-built fixture mappings, never a live AI response. Editing a sample disables the fixture button.</p>{!project&&<p className="small muted">The review, ScopeLens, questions and brief unlock after a successful local or live evaluation.</p>}{project&&<button className="link-button" onClick={()=>navigate('review')}>Return to current analyzed project</button>}</Panel><Panel title="Clarity in 3 steps." className="lime-panel"><span className="eyebrow dark-eyebrow">HOW IT WORKS</span>{[['Review','Separate explicit evidence from unclear and missing decisions.'],['Explore','Compare hypothetical workflows with ScopeLens.'],['Clarify','Ask ranked questions and prepare a reviewed project brief.']].map(([h,d],i)=><div className="step" key={h}><span className="step-number">0{i+1}</span><div><h3>{h}</h3><p>{d}</p></div></div>)}<div className="principle">AI proposes.<br/>People approve.</div><p>You stay in control. No assumptions become facts.</p></Panel></div></>}
-  {view==='review'&&project&&<Review key={sessionId} p={project} onOverride={override} onNext={()=>navigate('scope')}/>}
-  {view==='scope'&&project&&<ScopeLens p={project} selections={selections} setSelections={setSelections} onNext={()=>navigate('questions')}/>}
-  {view==='questions'&&project&&<Questions key={sessionId} p={project} onReply={reply} onResolve={conflict} onNext={()=>navigate('brief')}/>}
-  {view==='brief'&&project&&session&&<Brief p={project} mode={session.mode} onEdit={edit}/>}
-  {view==='manual'&&<Manual key={sessionId} request={request} setRequest={changeRequest} onStart={manual} disabled={busy}/>}
-  </main></div></div>;
+  const pending = useRef<AbortController | null>(null);
+  const content = useRef<HTMLElement>(null);
+
+  const preset = SAMPLE_REQUESTS.find((p) => p.requestText === request);
+  const requestValidation = validateMapRequestInput(request);
+  const valid = requestValidation.ok;
+  const byteLength = getMapRequestBodyBytes(request);
+  const project = session?.project;
+  const draftChanged = !!project && request !== project.originalRequest;
+
+  useEffect(() => () => {
+    pending.current?.abort();
+    pending.current = null;
+  }, []);
+
+  function navigate(next: View) {
+    setView(next);
+    requestAnimationFrame(() => {
+      content.current?.focus();
+      window.scrollTo({ top: 0 });
+    });
+  }
+
+  function cancelPending() {
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+  }
+
+  function reset() {
+    const hasProgress = Boolean(session || request || error || notice);
+    if (
+      hasProgress &&
+      !window.confirm(
+        'Reset this session? This removes local drafts, analysis, replies, simulations and consent. It does not delete any data already sent to an external provider.'
+      )
+    ) {
+      return;
+    }
+    cancelPending();
+    setRequest('');
+    setConsent(false);
+    setSession(null);
+    setSelections({});
+    setError('');
+    setNotice('');
+    setSessionId((n) => n + 1);
+    navigate('intake');
+  }
+
+  function changeRequest(s: string) {
+    cancelPending();
+    setRequest(s);
+    setConsent(false);
+    setError('');
+  }
+
+  function replaceAllowed() {
+    return (
+      !session ||
+      window.confirm(
+        'Replace the analyzed project? Current review, replies, edits and simulations will be discarded if the new analysis succeeds.'
+      )
+    );
+  }
+
+  function start(mapping: SemanticMappingCandidate, source: string, mode: Mode) {
+    const stored = structuredClone(mapping);
+    const p = evaluateProjectState({
+      originalRequest: source,
+      mapping: structuredClone(stored),
+      mappingMode: mode === 'manual' ? 'manual' : 'ai',
+    });
+    setSession({ mapping: stored, project: p, mode, overrides: [] });
+    setSelections({});
+    setConsent(false);
+    setNotice('');
+    setError('');
+    setSessionId((n) => n + 1);
+    navigate('review');
+  }
+
+  function offline() {
+    if (!preset || busy || !replaceAllowed()) return;
+    try {
+      start(MOCK_MAPPINGS[preset.id], request, 'fixture');
+    } catch {
+      setError('The local engine could not evaluate this fixture. Your draft has been preserved.');
+    }
+  }
+
+  function manual(items: ManualSelection[]) {
+    if (!valid || busy || !replaceAllowed()) return;
+    try {
+      start(createManualMapping(request, items), request, 'manual');
+    } catch {
+      setError('The manual mapping could not be evaluated. Your draft has been preserved.');
+    }
+  }
+
+  async function analyze() {
+    if (!valid || !consent || !PROVIDER_DISCLOSURE || pending.current || !replaceAllowed()) return;
+    const source = request;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setError('');
+
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, CLIENT_REQUEST_TIMEOUT_MS);
+
+    try {
+      const result = await submitMapRequest({
+        requestText: source,
+        consentGiven: consent,
+        providerDisclosureConfigured: Boolean(PROVIDER_DISCLOSURE),
+        signal: controller.signal,
+        isTimedOut: () => timedOut,
+      });
+
+      if (pending.current !== controller) return;
+
+      if (!result.ok) {
+        if (!result.aborted || result.timedOut) {
+          setError(result.message);
+        }
+        return;
+      }
+
+      start(result.mapping, source, 'live');
+    } finally {
+      window.clearTimeout(timer);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  function recompute(current: Session, overrides: UserItemOverride[], edits: Partial<DraftBrief>) {
+    return evaluateProjectState({
+      originalRequest: current.project.originalRequest,
+      mapping: structuredClone(current.mapping),
+      mappingMode: current.project.mappingMode,
+      recordedReplies: current.project.recordedReplies,
+      priorConflicts: current.project.conflicts,
+      manualEdits: edits,
+      userOverrides: overrides,
+    });
+  }
+
+  function override(o: UserItemOverride) {
+    if (!session) return;
+    try {
+      const overrides = [...session.overrides.filter((x) => x.itemId !== o.itemId), o];
+      const p = recompute(session, overrides, session.project.manualBriefEdits);
+      setSession({ ...session, overrides, project: p });
+      setSelections({});
+      setNotice('Requirement review updated. Capability-level review remains pending engine integration.');
+      setError('');
+    } catch {
+      setError('The engine could not apply that review. No change was saved.');
+    }
+  }
+
+  function edit(k: EditableBriefField, v: string) {
+    if (!session) return false;
+    try {
+      const edits = { ...session.project.manualBriefEdits };
+      if (v.trim()) edits[k] = v;
+      else delete edits[k];
+      setSession({ ...session, project: recompute(session, session.overrides, edits) });
+      setNotice('Draft wording updated; not new verified client evidence.');
+      setError('');
+      return true;
+    } catch {
+      setError('The engine could not apply the edit.');
+      return false;
+    }
+  }
+
+  function reply(r: RecordedReply) {
+    if (!session) return false;
+    try {
+      const next = recordClientReply(session.project, r);
+      setSession({ ...session, project: next });
+      setSelections({});
+      setNotice('Client reply recorded locally. Review the resulting requirements and conflicts.');
+      setError('');
+      return true;
+    } catch {
+      setError('The engine could not record this reply.');
+      return false;
+    }
+  }
+
+  function conflict(id: string, action: 'keep_original' | 'supersede_with_reply') {
+    if (!session) return;
+    if (
+      !window.confirm(
+        action === 'keep_original'
+          ? 'Keep the original interpretation and record this conflict resolution?'
+          : 'Supersede the original interpretation with the recorded client reply? The original source remains unchanged.'
+      )
+    ) {
+      return;
+    }
+    try {
+      setSession({ ...session, project: resolveConflict(session.project, id, action) });
+      setSelections({});
+      setNotice('Conflict resolution recorded. Recheck the updated scope.');
+      setError('');
+    } catch {
+      setError('The engine could not resolve the conflict.');
+    }
+  }
+
+  const canRetryLive = view === 'intake' && valid && consent && Boolean(PROVIDER_DISCLOSURE) && !busy;
+
+  return (
+    <div className="app">
+      <a className="skip" href="#main-workspace">
+        Skip to workspace
+      </a>
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
+          BriefReady<span className="brand-period">.</span>
+        </div>
+        <div className="workspace-label">WORKSPACE</div>
+        <nav aria-label="Workspace navigation">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`nav-item ${view === t.id ? 'active' : ''}`}
+              aria-current={view === t.id ? 'page' : undefined}
+              disabled={t.needsProject && !project}
+              onClick={() => navigate(t.id)}
+            >
+              <span aria-hidden="true">{t.icon}</span>
+              {t.label}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <strong>See the scope before you build.</strong>
+          <p>Evidence first. Human review always.</p>
+          <button type="button" className="button" onClick={reset}>
+            Start over
+          </button>
+        </div>
+      </aside>
+
+      <div className="work">
+        <header className="topbar">
+          <span>
+            Workspace <span className="muted">/</span> {tabs.find((t) => t.id === view)?.label}
+          </span>
+          <div className="toolbar">
+            <span className="session-label">
+              {session
+                ? session.mode === 'fixture'
+                  ? 'Offline fixture'
+                  : session.mode === 'manual'
+                    ? 'Manual session'
+                    : 'Live AI session'
+                : 'New session'}
+            </span>
+            <button type="button" className="button" onClick={reset}>
+              Reset session
+            </button>
+          </div>
+        </header>
+
+        <main id="main-workspace" ref={content} tabIndex={-1} className="workspace">
+          <div role="status" aria-live="polite" className="status-region">
+            {notice && (
+              <Notice>
+                {notice}
+                <button type="button" className="link-button" onClick={() => setNotice('')}>
+                  Dismiss
+                </button>
+              </Notice>
+            )}
+          </div>
+
+          {error && (
+            <Notice kind="error">
+              <p>{error}</p>
+              <div className="toolbar">
+                <button type="button" className="link-button" onClick={() => setError('')}>
+                  Dismiss
+                </button>
+                {canRetryLive && (
+                  <button type="button" className="button" onClick={() => void analyze()}>
+                    Retry AI analysis
+                  </button>
+                )}
+                {view === 'intake' && request.trim() && !busy && (
+                  <button type="button" className="button" onClick={() => navigate('manual')}>
+                    Use Manual Mode
+                  </button>
+                )}
+              </div>
+            </Notice>
+          )}
+
+          {draftChanged && (view === 'intake' || view === 'manual') && (
+            <Notice kind="warning">
+              The intake text differs from your analyzed project. Existing review, replies and brief remain unchanged until a new evaluation succeeds.{' '}
+              <button type="button" className="link-button" onClick={() => navigate('review')}>
+                Return to analyzed project
+              </button>
+            </Notice>
+          )}
+
+          {view === 'intake' && (
+            <>
+              <Heading
+                eyebrow="01 / PROJECT INTAKE"
+                title="Start with the request."
+                subtitle="Turn a client message into an evidence-backed scope, decision map and clarification questions."
+              />
+              <div className="split intake-grid">
+                <Panel title="What did your client ask for?">
+                  <label htmlFor="request">Client request</label>
+                  <textarea
+                    id="request"
+                    rows={7}
+                    maxLength={MAX_REQUEST_CODE_UNITS}
+                    readOnly={busy}
+                    value={request}
+                    onChange={(e) => changeRequest(e.target.value)}
+                    placeholder="Paste the original client request here…"
+                  />
+                  <div className="item-heading small muted">
+                    <span>
+                      {request.length.toLocaleString()} / {MAX_REQUEST_CODE_UNITS.toLocaleString()} characters
+                      {byteLength > MAX_REQUEST_BODY_BYTES ? ` (${byteLength.toLocaleString()} / ${MAX_REQUEST_BODY_BYTES.toLocaleString()} bytes — over limit)` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="link-button"
+                      disabled={!request || busy}
+                      onClick={() => changeRequest('')}
+                    >
+                      Clear text
+                    </button>
+                  </div>
+                  {request.trim() && !valid && !requestValidation.ok && (
+                    <p className="warning-text">{requestValidation.message}</p>
+                  )}
+
+                  <h3>Try a sample request</h3>
+                  <div className="preset-list">
+                    {SAMPLE_REQUESTS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`button preset ${preset?.id === p.id ? 'selected' : ''}`}
+                        aria-pressed={preset?.id === p.id}
+                        disabled={busy}
+                        onClick={() => changeRequest(p.requestText)}
+                      >
+                        <strong>{p.title}</strong>
+                        <small>{p.summary}</small>
+                      </button>
+                    ))}
+                  </div>
+
+                  <Notice>
+                    <strong>Privacy &amp; AI consent</strong>
+                    {PROVIDER_DISCLOSURE_PARAGRAPHS.map((paragraph, i) => (
+                      <p key={i}>{paragraph}</p>
+                    ))}
+                    <p>
+                      <a href={GEMINI_TERMS_URL} target="_blank" rel="noopener noreferrer">
+                        Review Google Gemini API Terms
+                      </a>
+                    </p>
+                    <p className="small muted">{ELIGIBILITY_NOTICE}</p>
+                    {PROVIDER_DISCLOSURE ? (
+                      <p className="small muted">{PROVIDER_DISCLOSURE}</p>
+                    ) : (
+                      <p className="warning-text">
+                        <strong>Live AI unavailable:</strong> the required provider disclosure configuration (
+                        <code>VITE_BRIEFREADY_PROVIDER_DISCLOSURE</code>) has not been set by the deployment owner. Use
+                        Offline Demo or Manual Mode.
+                      </p>
+                    )}
+                    <label className="checkline">
+                      <input
+                        type="checkbox"
+                        checked={consent}
+                        disabled={!PROVIDER_DISCLOSURE || busy}
+                        onChange={(e) => setConsent(e.target.checked)}
+                      />
+                      <span>{CONSENT_CHECKBOX_LABEL}</span>
+                    </label>
+                  </Notice>
+
+                  <div className="stack actions" aria-busy={busy}>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!valid || !consent || !PROVIDER_DISCLOSURE || busy}
+                      onClick={() => void analyze()}
+                    >
+                      {busy ? 'Analyzing with Gemini…' : 'Analyze with AI →'}
+                    </button>
+                    {busy && (
+                      <>
+                        <p role="status" className="small muted">
+                          Sending your consented request to /api/map-request. Your original text is preserved.
+                        </p>
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => {
+                            cancelPending();
+                            setNotice('Analysis canceled. Your request is preserved.');
+                          }}
+                        >
+                          Cancel analysis
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="button selected"
+                      disabled={!preset || busy}
+                      onClick={offline}
+                    >
+                      Run Offline Demo (sample only)
+                    </button>
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy}
+                      onClick={() => navigate('manual')}
+                    >
+                      Use Manual Mode
+                    </button>
+                  </div>
+
+                  <p className="small muted">
+                    Offline Demo uses the repository&apos;s pre-built fixture mappings, never a live AI response. Editing a sample disables the fixture button.
+                  </p>
+                  {!project && (
+                    <p className="small muted">
+                      The review, ScopeLens, questions and brief unlock after a successful local or live evaluation.
+                    </p>
+                  )}
+                  {project && (
+                    <button type="button" className="link-button" onClick={() => navigate('review')}>
+                      Return to current analyzed project
+                    </button>
+                  )}
+                </Panel>
+
+                <Panel title="Clarity in 3 steps." className="lime-panel">
+                  <span className="eyebrow dark-eyebrow">HOW IT WORKS</span>
+                  {[
+                    ['Review', 'Separate explicit evidence from unclear and missing decisions.'],
+                    ['Explore', 'Compare hypothetical workflows with ScopeLens.'],
+                    ['Clarify', 'Ask ranked questions and prepare a reviewed project brief.'],
+                  ].map(([h, d], i) => (
+                    <div className="step" key={h}>
+                      <span className="step-number">0{i + 1}</span>
+                      <div>
+                        <h3>{h}</h3>
+                        <p>{d}</p>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="principle">
+                    AI proposes.
+                    <br />
+                    People approve.
+                  </div>
+                  <p>You stay in control. No assumptions become facts.</p>
+                </Panel>
+              </div>
+            </>
+          )}
+
+          {view === 'review' && project && (
+            <Review key={sessionId} p={project} onOverride={override} onNext={() => navigate('scope')} />
+          )}
+          {view === 'scope' && project && (
+            <ScopeLens
+              key={sessionId}
+              p={project}
+              selections={selections}
+              setSelections={setSelections}
+              onNext={() => navigate('questions')}
+            />
+          )}
+          {view === 'questions' && project && (
+            <Questions
+              key={sessionId}
+              p={project}
+              onReply={reply}
+              onResolve={conflict}
+              onNext={() => navigate('brief')}
+            />
+          )}
+          {view === 'brief' && project && session && (
+            <Brief key={sessionId} p={project} mode={session.mode} onEdit={edit} />
+          )}
+          {view === 'manual' && (
+            <Manual key={sessionId} request={request} setRequest={changeRequest} onStart={manual} disabled={busy} />
+          )}
+        </main>
+      </div>
+    </div>
+  );
 }

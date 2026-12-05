@@ -7,9 +7,11 @@
 .brand-mark, .nav-item > span { flex-shrink:0; }
 .nav-item, .sidebar, .toolbar > *, .checklist-row > span:last-child { min-width:0; }
 .toolbar select { max-width:100%; }
-.toolbar .copy-box { max-width:100%; }
+.toolbar .copy-box { max-width:100%; flex:1 1 200px; }
 .copy-box > [role="status"]:empty { display:none; }
 .copy-box textarea { min-width:0; }
+.notice code { font-size:0.9em; background:rgba(25,26,35,.07); padding:1px 5px; border-radius:4px; }
+.notice a { font-weight:650; text-underline-offset:3px; }
 .source-text:focus { outline:3px solid #285aa2; outline-offset:3px; }
 .source-text mark { scroll-margin:24px; }
 .tag.neutral { background:#eeeef1; color:#474953; }
