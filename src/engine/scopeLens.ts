@@ -6,11 +6,14 @@ import type {
   ScopeLensSelection,
 } from '../types/brief';
 import {
-  deepClone,
-  isCapabilityActorExcluded,
+  cloneValue,
   resolveActiveDecisionGraph,
-} from './graphEngine';
-import { rankClarificationQuestions } from './questionRanker';
+  validateDecisionSelection,
+} from './decisionValidator';
+import {
+  isItemConfirmedInScope,
+  rankClarificationQuestions,
+} from './questionRanker';
 import { getDecisionNode } from './registry';
 
 const SCOPELENS_BANNER =
@@ -19,85 +22,140 @@ const SCOPELENS_BANNER =
 /**
  * Non-mutating ScopeLens what-if simulation engine.
  *
- * Deep-clones all relevant state inputs before evaluating hypothetical option selections
- * (`manual_approval`, `live_reservation`, `hybrid`, `other`, `undecided`, or compatible
- * multi-option combinations). NEVER mutates `actualState`.
+ * Deep-clones all relevant state inputs before validating and evaluating hypothetical
+ * option selections against the shared deterministic registry validator.
+ * Rejects inactive, unrelated, actor-excluded, and incompatible selections, and NEVER
+ * mutates `actualState`.
  */
 export function simulateScopeLens(
   actualState: ProjectState,
   selections: ScopeLensSelection
 ): ScopeLensDiff {
-  const clonedCapabilities = deepClone(actualState.capabilities);
-  const clonedRequirements = deepClone(actualState.requirements);
-  const clonedReplies = deepClone(actualState.recordedReplies);
-  const clonedConflicts = deepClone(actualState.conflicts);
-  const clonedSelections = deepClone(selections);
+  const clonedCapabilities = cloneValue(actualState.capabilities);
+  const clonedRequirements = cloneValue(actualState.requirements);
+  const clonedReplies = cloneValue(actualState.recordedReplies);
+  const clonedConflicts = cloneValue(actualState.conflicts);
+  const clonedSelections = cloneValue(selections);
 
-  const incompatibilityErrors: string[] = [];
-  const concreteSelections = new Map<string, string[]>();
+  const blockedReplyIds = new Set<string>(
+    clonedConflicts
+      .filter((c) => !c.resolved || c.resolution === 'keep_original')
+      .map((c) => c.replyId)
+  );
 
-  // Validate selections against registry & existing actor exclusions
-  for (const [decisionId, rawOptions] of Object.entries(clonedSelections)) {
-    const uniqueOpts = Array.from(new Set(rawOptions ?? []));
-    if (uniqueOpts.length === 0) continue;
-
-    const decision = getDecisionNode(decisionId);
-    if (!decision) {
-      incompatibilityErrors.push(
-        `Unknown decision '${decisionId}' in ScopeLens selection.`
-      );
+  // Build actual-state baseline selections from verified initial explicit decisions + valid replies
+  const baselineSelections = new Map<string, string[]>();
+  for (const req of clonedRequirements) {
+    if (!isItemConfirmedInScope(req) || !req.decisionId || !req.selectedOptions?.length) {
       continue;
     }
-
-    const validOptIds = new Set((decision.options ?? []).map((o) => o.id));
-    for (const optId of uniqueOpts) {
-      if (!validOptIds.has(optId)) {
-        incompatibilityErrors.push(
-          `Unknown option '${optId}' for decision '${decisionId}'.`
-        );
-      }
-    }
-
-    const pairErrorMessages = new Set<string>();
-    for (const [a, b] of decision.incompatiblePairs ?? []) {
-      if (uniqueOpts.includes(a) && uniqueOpts.includes(b)) {
-        const msg = `Incompatible options on '${decisionId}': '${a}' cannot be combined with '${b}'.`;
-        pairErrorMessages.add(msg);
-        incompatibilityErrors.push(msg);
-      }
-    }
-
-    if (
-      !decision.allowMultiple &&
-      uniqueOpts.length > 1 &&
-      pairErrorMessages.size === 0
-    ) {
-      incompatibilityErrors.push(
-        `Decision '${decisionId}' accepts a single option; cannot combine ${uniqueOpts.join(', ')}.`
-      );
-    }
-
-    if (
-      decision.suppressedWhenActorExcluded &&
-      isCapabilityActorExcluded(
-        clonedCapabilities,
-        decision.capabilityId,
-        decision.actor
-      ) &&
-      uniqueOpts.some((o) => o !== 'guest_only' && o !== 'undecided')
-    ) {
-      incompatibilityErrors.push(
-        `Cannot simulate '${uniqueOpts.join(', ')}' on '${decisionId}' because '${decision.capabilityId}' is explicitly excluded for actor '${decision.actor}'.`
-      );
-    }
-
-    const concreteOpts = uniqueOpts.filter((optId) => {
-      const opt = decision.options?.find((o) => o.id === optId);
-      return opt && !opt.isOpenEnded;
+    const validation = validateDecisionSelection({
+      decisionId: req.decisionId,
+      selectedOptions: req.selectedOptions,
+      text: req.value,
+      capabilities: clonedCapabilities,
+      requirements: clonedRequirements,
+      selectedOptionsByDecision: baselineSelections,
     });
+    if (validation.valid && validation.resolved && validation.concreteOptions.length > 0) {
+      baselineSelections.set(req.decisionId, validation.concreteOptions);
+    }
+  }
 
-    if (concreteOpts.length > 0) {
-      concreteSelections.set(decisionId, concreteOpts);
+  for (const reply of clonedReplies) {
+    if (blockedReplyIds.has(reply.id)) continue;
+    if (!reply.decisionId) continue;
+    const validation = validateDecisionSelection({
+      decisionId: reply.decisionId,
+      selectedOptions: reply.selectedOptions,
+      text: reply.text,
+      acceptedAsSufficient: reply.acceptedAsSufficient,
+      capabilities: clonedCapabilities,
+      requirements: clonedRequirements,
+      selectedOptionsByDecision: baselineSelections,
+    });
+    if (validation.valid && validation.resolved && validation.concreteOptions.length > 0) {
+      baselineSelections.set(reply.decisionId, validation.concreteOptions);
+    }
+  }
+
+  const incompatibilityErrors: string[] = [];
+  const combinedSelections = new Map<string, string[]>(baselineSelections);
+  const pendingDecisionIds = Object.keys(clonedSelections).filter(
+    (decId) => (clonedSelections[decId] ?? []).length > 0
+  );
+  const validatedDecisionIds = new Set<string>();
+
+  // Topological validation loop: allows child decisions activated by a parent selected in the same simulation
+  let madeProgress = true;
+  while (madeProgress) {
+    madeProgress = false;
+    const currentActiveIds = new Set(
+      resolveActiveDecisionGraph(clonedCapabilities, combinedSelections).map(
+        (d) => d.id
+      )
+    );
+
+    for (const decisionId of pendingDecisionIds) {
+      if (validatedDecisionIds.has(decisionId)) continue;
+      const rawOptions = Array.from(new Set(clonedSelections[decisionId] ?? []));
+      if (rawOptions.length === 0) {
+        validatedDecisionIds.add(decisionId);
+        continue;
+      }
+
+      const validation = validateDecisionSelection({
+        decisionId,
+        selectedOptions: rawOptions,
+        capabilities: clonedCapabilities,
+        requirements: clonedRequirements,
+        selectedOptionsByDecision: combinedSelections,
+        activeDecisionIds: currentActiveIds,
+      });
+
+      if (!validation.valid) {
+        // Defer inactive errors until parent options in this batch have had a chance to activate them
+        const isOnlyInactiveError = validation.errors.every((err) =>
+          err.includes('is currently inactive or missing satisfied parent dependencies')
+        );
+        if (!isOnlyInactiveError) {
+          for (const err of validation.errors) {
+            incompatibilityErrors.push(err);
+          }
+          validatedDecisionIds.add(decisionId);
+        }
+        continue;
+      }
+
+      validatedDecisionIds.add(decisionId);
+      if (validation.resolved && validation.concreteOptions.length > 0) {
+        combinedSelections.set(decisionId, validation.concreteOptions);
+        madeProgress = true;
+      }
+    }
+  }
+
+  // Any remaining pending decision ID was never activated in the simulated graph -> collect its exact error
+  const finalActiveIds = new Set(
+    resolveActiveDecisionGraph(clonedCapabilities, combinedSelections).map(
+      (d) => d.id
+    )
+  );
+  for (const decisionId of pendingDecisionIds) {
+    if (validatedDecisionIds.has(decisionId)) continue;
+    const rawOptions = Array.from(new Set(clonedSelections[decisionId] ?? []));
+    const validation = validateDecisionSelection({
+      decisionId,
+      selectedOptions: rawOptions,
+      capabilities: clonedCapabilities,
+      requirements: clonedRequirements,
+      selectedOptionsByDecision: combinedSelections,
+      activeDecisionIds: finalActiveIds,
+    });
+    if (!validation.valid) {
+      for (const err of validation.errors) {
+        incompatibilityErrors.push(err);
+      }
     }
   }
 
@@ -110,38 +168,28 @@ export function simulateScopeLens(
       addedQuestions: [],
       suppressedQuestionIds: [],
       incompatibilityErrors: Array.from(new Set(incompatibilityErrors)),
-      simulatedBlockers: deepClone(actualState.blockers),
+      simulatedBlockers: cloneValue(actualState.blockers),
     };
   }
 
-  // Merge existing substantive replies with hypothetical concrete ScopeLens selections
-  const combinedSelections = new Map<string, string[]>();
-  const blockedReplyIds = new Set<string>(
-    clonedConflicts
-      .filter((c) => !c.resolved || c.resolution === 'keep_original')
-      .map((c) => c.replyId)
-  );
-
-  for (const reply of clonedReplies) {
-    if (blockedReplyIds.has(reply.id)) continue;
-    if (!reply.decisionId || !reply.selectedOptions?.length) continue;
-    const concrete = reply.selectedOptions.filter(
-      (o) => o !== 'undecided' && o !== 'other'
-    );
-    if (concrete.length > 0) {
-      combinedSelections.set(reply.decisionId, concrete);
-    }
-  }
-
+  // Collect potential deliverables/dependencies and simulated replies strictly for resolved concrete options
   const simulatedReplies: RecordedReply[] = [...clonedReplies];
   const addedPotentialWorkSet = new Set<string>();
 
-  for (const [decId, opts] of concreteSelections.entries()) {
-    combinedSelections.set(decId, opts);
-    const decision = getDecisionNode(decId);
+  for (const decisionId of pendingDecisionIds) {
+    const concreteOpts = combinedSelections.get(decisionId);
+    const rawOpts = Array.from(new Set(clonedSelections[decisionId] ?? []));
+    // Only include options explicitly selected in this simulation (when resolved)
+    const decision = getDecisionNode(decisionId);
     if (!decision) continue;
 
-    for (const optId of opts) {
+    const chosenConcrete = rawOpts.filter((optId) => {
+      const opt = decision.options?.find((o) => o.id === optId);
+      return opt && !opt.isOpenEnded;
+    });
+    if (chosenConcrete.length === 0 || !concreteOpts) continue;
+
+    for (const optId of chosenConcrete) {
       const opt = decision.options?.find((o) => o.id === optId);
       if (!opt) continue;
       for (const work of opt.potentialDeliverables ?? []) {
@@ -153,51 +201,46 @@ export function simulateScopeLens(
     }
 
     simulatedReplies.push({
-      id: `scopelens_sim_${decId}`,
-      decisionId: decId,
-      selectedOptions: opts,
-      text: `Hypothetical ScopeLens selection: ${opts.join(', ')}`,
+      id: `scopelens_sim_${decisionId}`,
+      decisionId,
+      selectedOptions: chosenConcrete,
+      text: `Hypothetical ScopeLens selection: ${chosenConcrete.join(', ')}`,
       timestamp: 'scopelens-simulation',
       sourceNote: 'Hypothetical ScopeLens preview',
     });
   }
 
-  // Evaluate simulated decision graph
+  const actualActiveDecisions = resolveActiveDecisionGraph(
+    clonedCapabilities,
+    baselineSelections
+  );
   const simActiveDecisions = resolveActiveDecisionGraph(
     clonedCapabilities,
     combinedSelections
-  );
-
-  // Also ensure baseline Baseline/Actual comparison uses consistent uncapped baseline questions
-  const actualActiveDecisions = resolveActiveDecisionGraph(
-    clonedCapabilities,
-    (() => {
-      const m = new Map<string, string[]>();
-      for (const reply of clonedReplies) {
-        if (blockedReplyIds.has(reply.id)) continue;
-        if (reply.decisionId && reply.selectedOptions?.length) {
-          const concrete = reply.selectedOptions.filter(
-            (o) => o !== 'undecided' && o !== 'other'
-          );
-          if (concrete.length > 0) m.set(reply.decisionId, concrete);
-        }
-      }
-      return m;
-    })()
   );
 
   const actualFull = rankClarificationQuestions(
     clonedRequirements,
     actualActiveDecisions,
     clonedReplies,
-    { conflicts: clonedConflicts, maxQuestions: 50 }
+    {
+      conflicts: clonedConflicts,
+      maxQuestions: 50,
+      capabilities: clonedCapabilities,
+      selectedOptionsByDecision: baselineSelections,
+    }
   );
 
   const simulatedFull = rankClarificationQuestions(
     clonedRequirements,
     simActiveDecisions,
     simulatedReplies,
-    { conflicts: clonedConflicts, maxQuestions: 50 }
+    {
+      conflicts: clonedConflicts,
+      maxQuestions: 50,
+      capabilities: clonedCapabilities,
+      selectedOptionsByDecision: combinedSelections,
+    }
   );
 
   const actualQuestionIdSet = new Set(actualFull.questions.map((q) => q.id));

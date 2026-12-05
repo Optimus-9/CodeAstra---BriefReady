@@ -63,6 +63,20 @@ export type VagueTermCategory =
 /** Priority levels for clarification questions and blocker computation. */
 export type QuestionPriority = 'Blocker' | 'Important' | 'Clarification';
 
+/** Distinguishes verified verbatim source evidence from absent, invalid, or ambiguous spans. */
+export type EvidenceStatus =
+  | 'verified_source'
+  | 'absent_evidence'
+  | 'invalid_evidence'
+  | 'ambiguous_evidence';
+
+/** Actor-scoped authentication policy distinguishing prohibition from optional or non-mandatory auth. */
+export type AccessPolicy =
+  | 'prohibited'
+  | 'non_mandatory'
+  | 'optional'
+  | 'required';
+
 /**
  * Verbatim provenance span linking a requirement back to a source string.
  * Whenever `verified === true`, `sourceText.slice(start, end) === quote` holds.
@@ -80,6 +94,7 @@ export interface CandidateCapability {
   id: CapabilityId;
   actor: ActorType;
   applicability: 'candidate_active' | 'excluded';
+  accessPolicy?: AccessPolicy;
   constraint?: string;
   quote: string;
   confidence: 'high' | 'uncertain';
@@ -96,6 +111,8 @@ export interface ExplicitItemCandidate {
   quote: string;
   reason: string;
   capabilityId?: CapabilityId;
+  decisionId?: string;
+  selectedOptions?: string[];
 }
 
 /** Ambiguous term or phrase flagged in the initial request. */
@@ -140,11 +157,16 @@ export interface RequirementItem {
   owner: OwnerRole;
   actor: ActorType;
   spans: EvidenceSpan[];
+  candidateSpans?: EvidenceSpan[];
+  hasAmbiguousEvidence?: boolean;
+  selectedSpanIndex?: number;
+  evidenceStatus?: EvidenceStatus;
   reason: string;
   reviewState: ReviewState;
   supersededBy?: string;
   capabilityId?: CapabilityId;
   decisionId?: string;
+  selectedOptions?: string[];
   mergeGroup?: string;
   unverifiedQuote?: string;
 }
@@ -210,8 +232,14 @@ export interface CapabilityState {
   id: CapabilityId;
   actor: ActorType;
   applicability: ApplicabilityState;
+  proposedApplicability?: 'candidate_active' | 'excluded';
+  accessPolicy?: AccessPolicy;
   constraint?: string;
   spans: EvidenceSpan[];
+  candidateSpans?: EvidenceSpan[];
+  hasAmbiguousEvidence?: boolean;
+  selectedSpanIndex?: number;
+  evidenceStatus?: EvidenceStatus;
   confidence: 'high' | 'uncertain';
   reviewState: ReviewState;
   unverifiedQuote?: string;
@@ -231,6 +259,7 @@ export interface RecordedReply {
   text: string;
   timestamp: string;
   sourceNote: string;
+  acceptedAsSufficient?: boolean;
 }
 
 /** Explicit contradiction raised when a reply conflicts with confirmed scope or constraints. */
@@ -313,11 +342,43 @@ export interface ScopeLensDiff {
   simulatedBlockers: KnownBlockerSummary;
 }
 
-/** Human review action overriding an AI candidate item. */
+/** Human review action overriding an AI or Manual candidate requirement item. */
 export interface UserItemOverride {
   itemId: string;
   reviewState: 'human_verified' | 'rejected';
   status?: RequirementStatus;
+  selectedSpanIndex?: number;
+}
+
+/** Shared human review action overriding a capability candidate (`id` + `actor`). */
+export interface CapabilityReviewOverride {
+  capabilityId: CapabilityId;
+  actor: ActorType;
+  reviewState: 'human_verified' | 'rejected';
+  selectedSpanIndex?: number;
+}
+
+/** Structured Manual Mode item authored by the user alongside capability chips. */
+export interface ManualExplicitItemInput {
+  field: string;
+  value: string;
+  polarity: Polarity;
+  owner: OwnerRole;
+  actor: ActorType;
+  capabilityId?: CapabilityId;
+  quote?: string;
+  reason?: string;
+  decisionId?: string;
+  selectedOptions?: string[];
+}
+
+/** Provenance record distinguishing inline wording edits from unsupported factual edits. */
+export interface ManualEditRecord {
+  field: EditableBriefField;
+  value: string;
+  editKind: 'wording_edit' | 'unverified_fact';
+  baseVerifiedValue?: string;
+  reviewState: 'user_edited_unverified';
 }
 
 /** Full session-local BriefReady project state. */
@@ -330,6 +391,7 @@ export interface ProjectState {
   recordedReplies: RecordedReply[];
   conflicts: ConflictFlag[];
   manualBriefEdits: Partial<DraftBrief>;
+  manualEditRecords?: Partial<Record<EditableBriefField, ManualEditRecord>>;
   questions: ClarificationQuestion[];
   blockers: KnownBlockerSummary;
   draftBrief: DraftBrief;

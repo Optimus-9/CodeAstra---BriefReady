@@ -91,6 +91,55 @@ function findWhitespaceNormalizedMatches(
 }
 
 /**
+ * Finds all verbatim case-sensitive occurrences of `quote` inside `sourceText`
+ * (falling back to case-sensitive whitespace-normalized spans mapped back to exact
+ * original source indices).
+ *
+ * Invariant: every returned span satisfies `sourceText.slice(span.start, span.end) === span.quote`.
+ */
+export function findAllQuoteSpans(
+  sourceText: string,
+  quote: string
+): EvidenceSpan[] {
+  if (typeof sourceText !== 'string' || typeof quote !== 'string') {
+    return [];
+  }
+  if (quote.trim().length === 0 || sourceText.length === 0) {
+    return [];
+  }
+
+  const ranges: TextRange[] = [];
+  let idx = sourceText.indexOf(quote);
+  while (idx !== -1) {
+    ranges.push({ start: idx, end: idx + quote.length });
+    idx = sourceText.indexOf(quote, idx + 1);
+  }
+
+  const effectiveRanges =
+    ranges.length > 0
+      ? ranges
+      : findWhitespaceNormalizedMatches(sourceText, quote);
+
+  const seen = new Set<string>();
+  const spans: EvidenceSpan[] = [];
+  for (const r of effectiveRanges) {
+    const key = `${r.start}:${r.end}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const exactSlice = sourceText.slice(r.start, r.end);
+    spans.push({
+      sourceId: 'original',
+      start: r.start,
+      end: r.end,
+      quote: exactSlice,
+      verified: true,
+    });
+  }
+
+  return spans;
+}
+
+/**
  * Verifies that `quote` occurs verbatim inside `sourceText` and computes exact character
  * offsets without ever trusting LLM-provided indices.
  *
@@ -109,7 +158,6 @@ export function verifyQuoteSpan(
     return null;
   }
 
-  // 1. Exact case-sensitive match
   const exactMatches: TextRange[] = [];
   let idx = sourceText.indexOf(quote);
   while (idx !== -1) {
@@ -129,7 +177,6 @@ export function verifyQuoteSpan(
     };
   }
 
-  // 2. Case-sensitive whitespace-normalized match mapped cleanly back to exact indices
   const normMatches = findWhitespaceNormalizedMatches(sourceText, quote);
   const normChosen = pickBestRange(normMatches, usedRanges);
   if (normChosen) {
@@ -173,19 +220,17 @@ function mergeGroupForVagueCategory(category: string): string | undefined {
  * Verifies every capability, explicit item, vague term, and unmapped candidate against
  * `sourceText` and the 8-module registry.
  *
+ * - Distinguishes `verified_source`, `absent_evidence`, `invalid_evidence`, and `ambiguous_evidence`.
  * - Unknown capability IDs are routed into `unmappedCandidates` (review-only).
- * - Any item whose quote fails exact substring matching is downgraded/flagged as
- *   `unverified_quote` so it can NEVER enter confirmed scope.
+ * - Invalid/missing quotes are never silently promoted to confirmed client evidence.
+ * - Verified AI candidates remain `reviewState: 'ai_candidate'` until human-verified.
  */
 export function verifyMappingCandidates(
   sourceText: string,
   candidate: SemanticMappingCandidate,
-  options?: { allowUnquotedManual?: boolean }
+  options?: { mappingMode?: 'ai' | 'manual' }
 ): VerifiedMappingResult {
-  const allowUnquotedManual = options?.allowUnquotedManual ?? false;
-  const usedCapabilityRanges: TextRange[] = [];
-  const usedItemRanges: TextRange[] = [];
-  const usedVagueRanges: TextRange[] = [];
+  const mappingMode = options?.mappingMode ?? 'ai';
 
   const capabilities: CapabilityState[] = [];
   const explicitItems: RequirementItem[] = [];
@@ -195,37 +240,64 @@ export function verifyMappingCandidates(
 
   for (const cap of candidate.capabilities ?? []) {
     if (!isValidCapabilityId(cap.id)) {
-      const span = verifyQuoteSpan(sourceText, cap.quote ?? '');
+      const spans = findAllQuoteSpans(sourceText, cap.quote ?? '');
       unmappedCandidates.push({
         label: String(cap.id),
-        quote: span ? span.quote : (cap.quote ?? ''),
+        quote: spans[0] ? spans[0].quote : (cap.quote ?? ''),
         proposedDecisions: [],
         rationale: `Unknown capability ID '${String(cap.id)}' is not in the 8-module registry; kept review-only.`,
-        spans: span ? [span] : [],
-        quoteVerified: span !== null,
+        spans: spans.length > 0 ? [spans[0]] : [],
+        quoteVerified: spans.length > 0,
       });
       continue;
     }
 
     const hasQuote = typeof cap.quote === 'string' && cap.quote.trim().length > 0;
-    const span = hasQuote
-      ? verifyQuoteSpan(sourceText, cap.quote, usedCapabilityRanges)
-      : null;
+    const allSpans = hasQuote ? findAllQuoteSpans(sourceText, cap.quote) : [];
+    const accessPolicy =
+      cap.accessPolicy ??
+      (cap.applicability === 'excluded' ? 'prohibited' : undefined);
 
-    if (!span && allowUnquotedManual && !hasQuote) {
-      capabilities.push({
-        id: cap.id,
-        actor: cap.actor,
-        applicability: cap.applicability === 'excluded' ? 'excluded' : 'applicable',
-        constraint: cap.constraint,
-        spans: [],
-        confidence: cap.confidence,
-        reviewState: 'human_verified',
-      });
+    if (!hasQuote) {
+      if (mappingMode === 'manual') {
+        capabilities.push({
+          id: cap.id,
+          actor: cap.actor,
+          // Unquoted manual exclusions cannot exclude capability; positive chips guide provisional clarification only
+          applicability: 'conditional',
+          proposedApplicability: cap.applicability,
+          accessPolicy,
+          constraint: cap.constraint,
+          spans: [],
+          evidenceStatus: 'absent_evidence',
+          confidence: cap.confidence,
+          reviewState: 'user_edited_unverified',
+        });
+      } else {
+        unverifiedQuotes.push({
+          kind: 'capability',
+          label: `${cap.id} (${cap.actor})`,
+          quote: cap.quote ?? '',
+          flag: 'unverified_quote',
+        });
+        capabilities.push({
+          id: cap.id,
+          actor: cap.actor,
+          applicability: 'inactive',
+          proposedApplicability: cap.applicability,
+          accessPolicy,
+          constraint: cap.constraint,
+          spans: [],
+          evidenceStatus: 'absent_evidence',
+          confidence: 'uncertain',
+          reviewState: 'unverified_quote',
+          unverifiedQuote: cap.quote ?? '',
+        });
+      }
       continue;
     }
 
-    if (!span) {
+    if (allSpans.length === 0) {
       unverifiedQuotes.push({
         kind: 'capability',
         label: `${cap.id} (${cap.actor})`,
@@ -236,8 +308,11 @@ export function verifyMappingCandidates(
         id: cap.id,
         actor: cap.actor,
         applicability: 'inactive',
+        proposedApplicability: cap.applicability,
+        accessPolicy,
         constraint: cap.constraint,
         spans: [],
+        evidenceStatus: 'invalid_evidence',
         confidence: 'uncertain',
         reviewState: 'unverified_quote',
         unverifiedQuote: cap.quote,
@@ -245,56 +320,103 @@ export function verifyMappingCandidates(
       continue;
     }
 
+    const isAmbiguous = allSpans.length > 1;
+    // Unreviewed exclusions and uncertain capabilities remain conditional until human-verified
+    const initialApplicability = isAmbiguous
+      ? 'conditional'
+      : cap.applicability === 'excluded'
+        ? 'conditional'
+        : cap.confidence === 'uncertain'
+          ? 'conditional'
+          : 'applicable';
+
     capabilities.push({
       id: cap.id,
       actor: cap.actor,
-      applicability: cap.applicability === 'excluded' ? 'excluded' : 'applicable',
+      applicability: initialApplicability,
+      proposedApplicability: cap.applicability,
+      accessPolicy,
       constraint: cap.constraint,
-      spans: [span],
+      spans: [allSpans[0]],
+      candidateSpans: isAmbiguous ? allSpans : undefined,
+      hasAmbiguousEvidence: isAmbiguous,
+      evidenceStatus: isAmbiguous ? 'ambiguous_evidence' : 'verified_source',
       confidence: cap.confidence,
-      reviewState: allowUnquotedManual ? 'human_verified' : 'ai_candidate',
+      reviewState: 'ai_candidate',
     });
   }
 
   (candidate.explicitItems ?? []).forEach((item, idx) => {
     if (item.capabilityId !== undefined && !isValidCapabilityId(item.capabilityId)) {
-      const span = verifyQuoteSpan(sourceText, item.quote ?? '');
+      const spans = findAllQuoteSpans(sourceText, item.quote ?? '');
       unmappedCandidates.push({
         label: `${item.field}: ${item.value}`,
-        quote: span ? span.quote : (item.quote ?? ''),
+        quote: spans[0] ? spans[0].quote : (item.quote ?? ''),
         proposedDecisions: [],
         rationale: `Unknown capabilityId '${String(item.capabilityId)}' routed to review-only unmapped candidates.`,
-        spans: span ? [span] : [],
-        quoteVerified: span !== null,
+        spans: spans.length > 0 ? [spans[0]] : [],
+        quoteVerified: spans.length > 0,
       });
       return;
     }
 
     const hasQuote = typeof item.quote === 'string' && item.quote.trim().length > 0;
-    const span = hasQuote
-      ? verifyQuoteSpan(sourceText, item.quote, usedItemRanges)
-      : null;
+    const allSpans = hasQuote ? findAllQuoteSpans(sourceText, item.quote) : [];
     const itemId = `req_exp_${idx}_${slugify(item.field || 'item')}`;
 
-    if (!span && allowUnquotedManual && !hasQuote) {
-      explicitItems.push({
-        id: itemId,
-        field: item.field,
-        value: item.value,
-        status: item.status,
-        applicability: item.polarity === 'negative_constraint' ? 'excluded' : 'applicable',
-        polarity: item.polarity,
-        owner: item.owner,
-        actor: item.actor,
-        spans: [],
-        reason: item.reason,
-        reviewState: 'human_verified',
-        capabilityId: item.capabilityId,
-      });
+    if (!hasQuote) {
+      if (mappingMode === 'manual') {
+        explicitItems.push({
+          id: itemId,
+          field: item.field,
+          value: item.value,
+          status: 'Unclear',
+          applicability: 'conditional',
+          polarity: item.polarity,
+          owner: item.owner,
+          actor: item.actor,
+          spans: [],
+          evidenceStatus: 'absent_evidence',
+          reason: `Unverified addition without source quote: ${item.reason}`,
+          reviewState: 'user_edited_unverified',
+          capabilityId: item.capabilityId,
+          decisionId: item.decisionId,
+          selectedOptions: item.selectedOptions
+            ? [...item.selectedOptions]
+            : undefined,
+        });
+      } else {
+        unverifiedQuotes.push({
+          kind: 'explicitItem',
+          label: `${item.field}: ${item.value}`,
+          quote: item.quote ?? '',
+          flag: 'unverified_quote',
+        });
+        explicitItems.push({
+          id: itemId,
+          field: item.field,
+          value: item.value,
+          status: 'Unclear',
+          applicability: 'conditional',
+          polarity: item.polarity,
+          owner: item.owner,
+          actor: item.actor,
+          spans: [],
+          evidenceStatus: 'absent_evidence',
+          reason: `Downgraded (unverified_quote): missing verbatim quote. ${item.reason}`,
+          reviewState: 'unverified_quote',
+          capabilityId: item.capabilityId,
+          decisionId: item.decisionId,
+          selectedOptions: item.selectedOptions
+            ? [...item.selectedOptions]
+            : undefined,
+          unverifiedQuote: item.quote ?? '',
+        });
+      }
       return;
     }
 
-    if (!span) {
+    if (allSpans.length === 0) {
       unverifiedQuotes.push({
         kind: 'explicitItem',
         label: `${item.field}: ${item.value}`,
@@ -311,14 +433,20 @@ export function verifyMappingCandidates(
         owner: item.owner,
         actor: item.actor,
         spans: [],
+        evidenceStatus: 'invalid_evidence',
         reason: `Downgraded (unverified_quote): "${item.quote}" could not be matched verbatim in the client request. ${item.reason}`,
         reviewState: 'unverified_quote',
         capabilityId: item.capabilityId,
+        decisionId: item.decisionId,
+        selectedOptions: item.selectedOptions
+          ? [...item.selectedOptions]
+          : undefined,
         unverifiedQuote: item.quote,
       });
       return;
     }
 
+    const isAmbiguous = allSpans.length > 1;
     explicitItems.push({
       id: itemId,
       field: item.field,
@@ -328,22 +456,31 @@ export function verifyMappingCandidates(
       polarity: item.polarity,
       owner: item.owner,
       actor: item.actor,
-      spans: [span],
-      reason: item.reason,
-      reviewState: allowUnquotedManual ? 'human_verified' : 'ai_candidate',
+      spans: [allSpans[0]],
+      candidateSpans: isAmbiguous ? allSpans : undefined,
+      hasAmbiguousEvidence: isAmbiguous,
+      evidenceStatus: isAmbiguous ? 'ambiguous_evidence' : 'verified_source',
+      reason: isAmbiguous
+        ? `Ambiguous quotation (${allSpans.length} matching spans in request — human disambiguation required). ${item.reason}`
+        : item.reason,
+      reviewState: 'ai_candidate',
       capabilityId: item.capabilityId,
+      decisionId: item.decisionId,
+      selectedOptions: item.selectedOptions
+        ? [...item.selectedOptions]
+        : undefined,
     });
   });
 
   (candidate.vagueTerms ?? []).forEach((vague, idx) => {
-    const span = verifyQuoteSpan(sourceText, vague.quote, usedVagueRanges);
+    const allSpans = findAllQuoteSpans(sourceText, vague.quote ?? '');
     const itemId = `req_vague_${idx}_${slugify(vague.term || 'term')}`;
 
-    if (!span) {
+    if (allSpans.length === 0) {
       unverifiedQuotes.push({
         kind: 'vagueTerm',
         label: vague.term,
-        quote: vague.quote,
+        quote: vague.quote ?? '',
         flag: 'unverified_quote',
       });
       vagueTerms.push({
@@ -356,14 +493,19 @@ export function verifyMappingCandidates(
         owner: 'shared',
         actor: 'general',
         spans: [],
+        evidenceStatus:
+          typeof vague.quote === 'string' && vague.quote.trim().length > 0
+            ? 'invalid_evidence'
+            : 'absent_evidence',
         reason: `Downgraded (unverified_quote): ${vague.reason}`,
         reviewState: 'unverified_quote',
         mergeGroup: mergeGroupForVagueCategory(vague.category),
-        unverifiedQuote: vague.quote,
+        unverifiedQuote: vague.quote ?? '',
       });
       return;
     }
 
+    const isAmbiguous = allSpans.length > 1;
     vagueTerms.push({
       id: itemId,
       field: `vague_${vague.category}_${slugify(vague.term)}`,
@@ -373,22 +515,25 @@ export function verifyMappingCandidates(
       polarity: 'positive',
       owner: 'shared',
       actor: 'general',
-      spans: [span],
+      spans: [allSpans[0]],
+      candidateSpans: isAmbiguous ? allSpans : undefined,
+      hasAmbiguousEvidence: isAmbiguous,
+      evidenceStatus: isAmbiguous ? 'ambiguous_evidence' : 'verified_source',
       reason: vague.reason,
-      reviewState: allowUnquotedManual ? 'human_verified' : 'ai_candidate',
+      reviewState: 'ai_candidate',
       mergeGroup: mergeGroupForVagueCategory(vague.category),
     });
   });
 
   for (const unmapped of candidate.unmappedCandidates ?? []) {
-    const span = verifyQuoteSpan(sourceText, unmapped.quote);
+    const spans = findAllQuoteSpans(sourceText, unmapped.quote ?? '');
     unmappedCandidates.push({
       label: unmapped.label,
-      quote: span ? span.quote : unmapped.quote,
+      quote: spans[0] ? spans[0].quote : unmapped.quote,
       proposedDecisions: [...(unmapped.proposedDecisions ?? [])],
       rationale: unmapped.rationale,
-      spans: span ? [span] : [],
-      quoteVerified: span !== null,
+      spans: spans.length > 0 ? [spans[0]] : [],
+      quoteVerified: spans.length > 0,
     });
   }
 

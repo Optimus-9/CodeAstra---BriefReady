@@ -9,6 +9,18 @@ export {
 } from './registry';
 
 export {
+  cloneValue,
+  getCapabilityApplicability,
+  isCapabilityActorExcluded,
+  hasNonMandatoryAuthPolicy,
+  resolveActiveDecisionGraph,
+  validateDecisionSelection,
+  type DecisionValidationResult,
+  type ValidateDecisionSelectionParams,
+} from './decisionValidator';
+
+export {
+  findAllQuoteSpans,
   verifyQuoteSpan,
   verifyMappingCandidates,
   type TextRange,
@@ -17,10 +29,10 @@ export {
 
 export {
   deepClone,
-  getCapabilityApplicability,
-  isCapabilityActorExcluded,
-  resolveActiveDecisionGraph,
   evaluateProjectState,
+  reviewRequirementItem,
+  reviewCapability,
+  updateManualBriefEdits,
   recordClientReply,
   resolveConflict,
   createManualMapping,
@@ -29,11 +41,15 @@ export {
 
 export { simulateScopeLens } from './scopeLens';
 
-export { rankClarificationQuestions } from './questionRanker';
+export {
+  isItemConfirmedInScope,
+  rankClarificationQuestions,
+} from './questionRanker';
 
 export {
   TO_BE_CONFIRMED,
   getSeparatedBriefLists,
+  buildVerifiedBaseBrief,
   buildDraftBrief,
   formatBriefForCopy,
   formatQuestionsForCopy,
