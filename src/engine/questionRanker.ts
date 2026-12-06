@@ -1,4 +1,5 @@
 import type {
+  CapabilityState,
   ClarificationQuestion,
   ConflictFlag,
   DecisionNode,
@@ -7,6 +8,7 @@ import type {
   RecordedReply,
   RequirementItem,
 } from '../types/brief';
+import { validateDecisionSelection } from './decisionValidator';
 import { getDecisionDependencyImpact } from './registry';
 
 const PRIORITY_RANK: Record<QuestionPriority, number> = {
@@ -17,25 +19,27 @@ const PRIORITY_RANK: Record<QuestionPriority, number> = {
 
 const DEFAULT_MAX_QUESTIONS = 8;
 
-function isReplySubstantive(reply: RecordedReply): boolean {
-  const opts = reply.selectedOptions ?? [];
-  const onlyUndecided =
-    opts.length > 0 &&
-    opts.every((opt) => opt === 'undecided') &&
-    (!reply.text || /^undecided$/i.test(reply.text.trim()));
-  if (onlyUndecided) return false;
-  return opts.length > 0 || reply.text.trim().length > 0;
-}
-
-function isConfirmedActive(item: RequirementItem): boolean {
-  return (
-    item.status === 'Confirmed' &&
-    item.applicability !== 'inactive' &&
-    !item.supersededBy &&
-    item.reviewState !== 'rejected' &&
-    item.reviewState !== 'unverified_quote' &&
-    item.reviewState !== 'user_edited_unverified'
-  );
+/**
+ * Only human-verified, non-ambiguous, source-backed items can count as confirmed
+ * answers that resolve decisions or suppress clarification questions.
+ */
+export function isItemConfirmedInScope(item: RequirementItem): boolean {
+  if (item.status !== 'Confirmed') return false;
+  if (item.applicability === 'inactive') return false;
+  if (item.supersededBy) return false;
+  if (item.reviewState !== 'human_verified') return false;
+  if (item.hasAmbiguousEvidence) return false;
+  if (
+    item.evidenceStatus === 'invalid_evidence' ||
+    item.evidenceStatus === 'absent_evidence' ||
+    item.evidenceStatus === 'ambiguous_evidence'
+  ) {
+    return false;
+  }
+  if (item.spans.length > 0) {
+    return item.spans.every((span) => span.verified);
+  }
+  return false;
 }
 
 /**
@@ -52,10 +56,16 @@ export function rankClarificationQuestions(
   items: RequirementItem[],
   activeDecisions: DecisionNode[],
   recordedReplies: RecordedReply[],
-  options?: { conflicts?: ConflictFlag[]; maxQuestions?: number }
+  options?: {
+    conflicts?: ConflictFlag[];
+    maxQuestions?: number;
+    capabilities?: CapabilityState[];
+    selectedOptionsByDecision?: Map<string, string[]>;
+  }
 ): { questions: ClarificationQuestion[]; blockers: KnownBlockerSummary } {
   const conflicts = options?.conflicts ?? [];
   const maxQuestions = options?.maxQuestions ?? DEFAULT_MAX_QUESTIONS;
+  const capabilities = options?.capabilities ?? [];
 
   const blockedReplyIds = new Set<string>(
     conflicts
@@ -67,19 +77,45 @@ export function rankClarificationQuestions(
   const confirmedFields = new Set<string>();
   const resolvedMergeGroups = new Set<string>();
 
+  const effectiveSelected = new Map<string, string[]>(
+    options?.selectedOptionsByDecision ?? []
+  );
+
   for (const item of items) {
-    if (!isConfirmedActive(item)) continue;
+    if (!isItemConfirmedInScope(item)) continue;
     if (item.decisionId) confirmedDecisionIds.add(item.decisionId);
     if (item.field) confirmedFields.add(item.field);
     if (item.mergeGroup) resolvedMergeGroups.add(item.mergeGroup);
+    if (item.decisionId && item.selectedOptions?.length) {
+      effectiveSelected.set(item.decisionId, item.selectedOptions);
+    }
   }
+
+  const activeDecisionIdSet = new Set(activeDecisions.map((d) => d.id));
 
   for (const reply of recordedReplies) {
     if (blockedReplyIds.has(reply.id)) continue;
     if (!reply.decisionId) continue;
-    if (!isReplySubstantive(reply)) continue;
+
+    // Use shared deterministic validator whenever capabilities/graph context is present
+    // or fallback consistently when called standalone with activeDecisions
+    const validation = validateDecisionSelection({
+      decisionId: reply.decisionId,
+      selectedOptions: reply.selectedOptions,
+      text: reply.text,
+      acceptedAsSufficient: reply.acceptedAsSufficient,
+      capabilities,
+      requirements: items,
+      selectedOptionsByDecision: effectiveSelected,
+      activeDecisionIds: activeDecisionIdSet,
+    });
+
+    if (!validation.valid || !validation.resolved) continue;
+
     confirmedDecisionIds.add(reply.decisionId);
-    const matchingDecision = activeDecisions.find((d) => d.id === reply.decisionId);
+    const matchingDecision = activeDecisions.find(
+      (d) => d.id === reply.decisionId
+    );
     if (matchingDecision) {
       confirmedFields.add(matchingDecision.field);
       if (matchingDecision.mergeGroup) {
@@ -106,7 +142,6 @@ export function rankClarificationQuestions(
     mergeGroup?: string;
   }> = [];
 
-  // Deduplicate open decisions sharing the same mergeGroup
   const seenMergeGroupDecision = new Map<string, number>();
 
   activeDecisions.forEach((decision, index) => {
@@ -174,23 +209,33 @@ export function rankClarificationQuestions(
     });
   });
 
-  // Add standalone clarification questions for remaining unclaimed Unclear/unverified items
+  // Add standalone clarification questions for remaining unclaimed Unclear/unverified/uncertain items
   unresolvedItems.forEach((item, idx) => {
     if (claimedItemIds.has(item.id)) return;
     if (item.mergeGroup && resolvedMergeGroups.has(item.mergeGroup)) return;
+    // Manual inline brief edits keep their provenance in draftBrief/exports without creating duplicate questions
+    if (item.field.startsWith('manual_edit_')) return;
 
+    const isCapabilityConfirm = item.field.startsWith('confirm_capability_');
     const isUnverified = item.reviewState === 'unverified_quote';
-    const priority: QuestionPriority = isUnverified
+    const isAmbiguousSpan = item.hasAmbiguousEvidence === true;
+
+    const priority: QuestionPriority = isUnverified || isCapabilityConfirm
       ? 'Important'
       : item.field.startsWith('vague_temporal') ||
           item.field.startsWith('vague_conditional') ||
-          item.field.startsWith('vague_conflict')
+          item.field.startsWith('vague_conflict') ||
+          isAmbiguousSpan
         ? 'Important'
         : 'Clarification';
 
-    const text = isUnverified
-      ? `Did you intend "${item.value}"? (Not found verbatim in the original request — please confirm explicitly.)`
-      : `Could you clarify what you mean by "${item.value}" in concrete, verifiable terms?`;
+    const text = isCapabilityConfirm
+      ? `Is ${item.value} functionality actually required for v1 scope?`
+      : isUnverified
+        ? `Did you intend "${item.value}"? (Not found verbatim in the original request — please confirm explicitly.)`
+        : isAmbiguousSpan
+          ? `Which occurrence of "${item.spans[0]?.quote ?? item.value}" applies to "${item.value}"?`
+          : `Could you clarify what you mean by "${item.value}" in concrete, verifiable terms?`;
 
     candidates.push({
       question: {

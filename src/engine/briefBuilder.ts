@@ -3,6 +3,7 @@ import type {
   ClarificationQuestion,
   DraftBrief,
   EditableBriefField,
+  ManualEditRecord,
   ProjectState,
   RequirementItem,
 } from '../types/brief';
@@ -21,24 +22,39 @@ const EDITABLE_BRIEF_FIELDS: readonly EditableBriefField[] = [
   'definitionOfDone',
 ];
 
+const BRIEF_FIELD_LABELS: Record<EditableBriefField, string> = {
+  projectGoal: 'Project Goal',
+  deliverablesScope: 'Deliverables Scope',
+  confirmedFeatures: 'Confirmed Features',
+  timelineAndDeadline: 'Timeline & Deadline',
+  contentAndAssets: 'Content & Assets',
+  constraintsAndExclusions: 'Explicit Constraints & Exclusions',
+  clientDependencies: 'Client Dependencies',
+  definitionOfDone: 'Definition of Done',
+};
+
+/**
+ * Only human-verified, unambiguous, source-backed items enter confirmed brief output.
+ * AI candidates (`ai_candidate`), rejected items, unverified quotes, absent evidence,
+ * ambiguous spans, and inline manual edits NEVER pass this guard.
+ */
 function isVerifiedConfirmedItem(item: RequirementItem): boolean {
   if (item.status !== 'Confirmed') return false;
   if (item.applicability === 'inactive') return false;
   if (item.supersededBy) return false;
+  if (item.reviewState !== 'human_verified') return false;
+  if (item.hasAmbiguousEvidence) return false;
   if (
-    item.reviewState === 'rejected' ||
-    item.reviewState === 'unverified_quote' ||
-    item.reviewState === 'user_edited_unverified'
+    item.evidenceStatus === 'invalid_evidence' ||
+    item.evidenceStatus === 'absent_evidence' ||
+    item.evidenceStatus === 'ambiguous_evidence'
   ) {
     return false;
-  }
-  if (item.reviewState === 'ai_candidate') {
-    return item.spans.length > 0 && item.spans.every((span) => span.verified);
   }
   if (item.spans.length > 0) {
     return item.spans.every((span) => span.verified);
   }
-  return item.reviewState === 'human_verified';
+  return false;
 }
 
 function uniqueStrings(values: string[]): string[] {
@@ -137,10 +153,7 @@ export function getSeparatedBriefLists(requirements: RequirementItem[]): {
           capabilityId: item.capabilityId,
           actor: item.actor,
           sourceItemId: item.id,
-          verified:
-            item.spans.length > 0
-              ? item.spans.every((s) => s.verified)
-              : item.reviewState === 'human_verified',
+          verified: item.spans.every((s) => s.verified),
         });
       }
     }
@@ -154,23 +167,19 @@ export function getSeparatedBriefLists(requirements: RequirementItem[]): {
 }
 
 /**
- * Generates an honest, structured `DraftBrief` from verified requirements.
- *
- * Guarantees:
- * - Only verified `Confirmed` items (`polarity: 'positive'`, `owner: 'builder'`) enter `deliverablesChecklist`.
- * - Negative constraints land strictly in `constraintsAndExclusions`.
- * - Client-owned items land strictly in `clientDependencies`.
- * - Any unresolved field literally renders `"To be confirmed"`.
+ * Generates the verified baseline `DraftBrief` strictly from verified requirements
+ * (prior to applying unverified inline manual edits).
  */
-export function buildDraftBrief(
-  requirements: RequirementItem[],
-  manualEdits?: Partial<DraftBrief>
+export function buildVerifiedBaseBrief(
+  requirements: RequirementItem[]
 ): DraftBrief {
   const verified = requirements.filter(isVerifiedConfirmedItem);
   const separated = getSeparatedBriefLists(verified);
 
   const goalValues = verified
-    .filter((item) => item.field === 'project_goal' && item.polarity === 'positive')
+    .filter(
+      (item) => item.field === 'project_goal' && item.polarity === 'positive'
+    )
     .map((item) => item.value);
 
   const scopeValues = verified
@@ -194,11 +203,12 @@ export function buildDraftBrief(
 
   const dodValues = verified
     .filter(
-      (item) => item.polarity === 'positive' && item.field === 'definition_of_done'
+      (item) =>
+        item.polarity === 'positive' && item.field === 'definition_of_done'
     )
     .map((item) => item.value);
 
-  const brief: DraftBrief = {
+  return {
     projectGoal: joinOrTbc(goalValues),
     deliverablesScope:
       scopeValues.length > 0
@@ -212,6 +222,22 @@ export function buildDraftBrief(
     definitionOfDone: joinOrTbc(dodValues),
     deliverablesChecklist: separated.deliverablesChecklist,
   };
+}
+
+/**
+ * Generates an honest, structured `DraftBrief` from verified requirements.
+ *
+ * Guarantees:
+ * - Only human-verified `Confirmed` items (`polarity: 'positive'`, `owner: 'builder'`) enter `deliverablesChecklist`.
+ * - Negative constraints land strictly in `constraintsAndExclusions`.
+ * - Client-owned items land strictly in `clientDependencies`.
+ * - Any unresolved field literally renders `"To be confirmed"`.
+ */
+export function buildDraftBrief(
+  requirements: RequirementItem[],
+  manualEdits?: Partial<DraftBrief>
+): DraftBrief {
+  const brief = buildVerifiedBaseBrief(requirements);
 
   if (manualEdits) {
     for (const field of EDITABLE_BRIEF_FIELDS) {
@@ -225,16 +251,86 @@ export function buildDraftBrief(
   return brief;
 }
 
+function getManualEditRecordForField(
+  state: ProjectState,
+  field: EditableBriefField,
+  verifiedBase: DraftBrief
+): ManualEditRecord | undefined {
+  if (state.manualEditRecords?.[field]) {
+    return state.manualEditRecords[field];
+  }
+  const rawEdit = state.manualBriefEdits?.[field];
+  if (typeof rawEdit === 'string' && rawEdit.trim().length > 0) {
+    const baseVal = verifiedBase[field];
+    const isWordingEdit = baseVal !== TO_BE_CONFIRMED;
+    return {
+      field,
+      value: rawEdit.trim(),
+      editKind: isWordingEdit ? 'wording_edit' : 'unverified_fact',
+      baseVerifiedValue: isWordingEdit ? baseVal : undefined,
+      reviewState: 'user_edited_unverified',
+    };
+  }
+  const editReq = state.requirements.find(
+    (r) =>
+      r.reviewState === 'user_edited_unverified' &&
+      r.field === `manual_edit_${field}`
+  );
+  if (editReq) {
+    const baseVal = verifiedBase[field];
+    const isWordingEdit = baseVal !== TO_BE_CONFIRMED;
+    return {
+      field,
+      value: editReq.value,
+      editKind: isWordingEdit ? 'wording_edit' : 'unverified_fact',
+      baseVerifiedValue: isWordingEdit ? baseVal : undefined,
+      reviewState: 'user_edited_unverified',
+    };
+  }
+  return undefined;
+}
+
+function renderBriefFieldWithProvenance(
+  state: ProjectState,
+  field: EditableBriefField,
+  verifiedBase: DraftBrief,
+  format: 'plain' | 'markdown'
+): string {
+  const currentValue = state.draftBrief[field];
+  const editRecord = getManualEditRecordForField(state, field, verifiedBase);
+  if (!editRecord) {
+    return currentValue;
+  }
+
+  const baselineLabel = editRecord.baseVerifiedValue ?? TO_BE_CONFIRMED;
+  if (editRecord.editKind === 'wording_edit') {
+    return format === 'markdown'
+      ? `**[Unverified wording edit — ${editRecord.reviewState}]:** ${editRecord.value}\n\n_Verified baseline:_ ${baselineLabel}`
+      : `[UNVERIFIED WORDING EDIT (${editRecord.reviewState})] ${editRecord.value}\nVerified baseline: ${baselineLabel}`;
+  }
+
+  return format === 'markdown'
+    ? `**[Unverified manual edit — no client evidence (${editRecord.reviewState})]:** ${editRecord.value}\n\n_Verified baseline:_ ${baselineLabel}`
+    : `[UNVERIFIED MANUAL EDIT — no client evidence (${editRecord.reviewState})] ${editRecord.value}\nVerified baseline: ${baselineLabel}`;
+}
+
 /**
- * Formats the current Draft Brief and Blocker Status for clipboard export
- * in either plain text or Markdown.
+ * Formats the current Draft Brief, provenance warnings for unverified manual edits,
+ * and Blocker Status for clipboard export in either plain text or Markdown.
  */
 export function formatBriefForCopy(
   state: ProjectState,
   format: 'plain' | 'markdown'
 ): string {
   const b = state.draftBrief;
+  const verifiedBase = buildVerifiedBaseBrief(state.requirements);
   const unresolvedConflicts = state.conflicts.filter((c) => !c.resolved);
+
+  const manualEditsList: ManualEditRecord[] = [];
+  for (const field of EDITABLE_BRIEF_FIELDS) {
+    const rec = getManualEditRecordForField(state, field, verifiedBase);
+    if (rec) manualEditsList.push(rec);
+  }
 
   const checklistLines =
     b.deliverablesChecklist.length > 0
@@ -246,6 +342,9 @@ export function formatBriefForCopy(
       ? state.blockers.blockers.map((blocker) => `- ${blocker}`)
       : ['- None identified (human review still required)'];
 
+  const renderField = (field: EditableBriefField) =>
+    renderBriefFieldWithProvenance(state, field, verifiedBase, format);
+
   if (format === 'markdown') {
     const sections = [
       '# BriefReady Project Brief',
@@ -253,35 +352,46 @@ export function formatBriefForCopy(
       `**Status:** ${state.blockers.statusLabel} (${state.blockers.blockerCount} blocker${state.blockers.blockerCount === 1 ? '' : 's'})`,
       '',
       '## Project Goal',
-      b.projectGoal,
+      renderField('projectGoal'),
       '',
       '## Deliverables Scope',
-      b.deliverablesScope,
+      renderField('deliverablesScope'),
       '',
       '## Confirmed Deliverables Checklist (Builder Tasks)',
       ...checklistLines,
       '',
       '## Confirmed Features',
-      b.confirmedFeatures,
+      renderField('confirmedFeatures'),
       '',
       '## Explicit Constraints & Exclusions',
-      b.constraintsAndExclusions,
+      renderField('constraintsAndExclusions'),
       '',
       '## Client Dependencies',
-      b.clientDependencies,
+      renderField('clientDependencies'),
       '',
       '## Timeline & Deadline',
-      b.timelineAndDeadline,
+      renderField('timelineAndDeadline'),
       '',
       '## Content & Assets',
-      b.contentAndAssets,
+      renderField('contentAndAssets'),
       '',
       '## Definition of Done',
-      b.definitionOfDone,
+      renderField('definitionOfDone'),
       '',
       '## Known Blockers',
       ...blockerLines,
     ];
+
+    if (manualEditsList.length > 0) {
+      sections.push(
+        '',
+        '## Unverified Manual Edits (Not Client-Confirmed)',
+        ...manualEditsList.map(
+          (rec) =>
+            `- **${BRIEF_FIELD_LABELS[rec.field]}** (${rec.editKind}, \`${rec.reviewState}\`): ${rec.value} — Verified baseline: ${rec.baseVerifiedValue ?? TO_BE_CONFIRMED}`
+        )
+      );
+    }
 
     if (unresolvedConflicts.length > 0) {
       sections.push(
@@ -299,35 +409,46 @@ export function formatBriefForCopy(
     `Status: ${state.blockers.statusLabel} (${state.blockers.blockerCount} blocker${state.blockers.blockerCount === 1 ? '' : 's'})`,
     '',
     'PROJECT GOAL:',
-    b.projectGoal,
+    renderField('projectGoal'),
     '',
     'DELIVERABLES SCOPE:',
-    b.deliverablesScope,
+    renderField('deliverablesScope'),
     '',
     'CONFIRMED DELIVERABLES CHECKLIST (BUILDER TASKS):',
     ...checklistLines,
     '',
     'CONFIRMED FEATURES:',
-    b.confirmedFeatures,
+    renderField('confirmedFeatures'),
     '',
     'EXPLICIT CONSTRAINTS & EXCLUSIONS:',
-    b.constraintsAndExclusions,
+    renderField('constraintsAndExclusions'),
     '',
     'CLIENT DEPENDENCIES:',
-    b.clientDependencies,
+    renderField('clientDependencies'),
     '',
     'TIMELINE & DEADLINE:',
-    b.timelineAndDeadline,
+    renderField('timelineAndDeadline'),
     '',
     'CONTENT & ASSETS:',
-    b.contentAndAssets,
+    renderField('contentAndAssets'),
     '',
     'DEFINITION OF DONE:',
-    b.definitionOfDone,
+    renderField('definitionOfDone'),
     '',
     'KNOWN BLOCKERS:',
     ...blockerLines,
   ];
+
+  if (manualEditsList.length > 0) {
+    lines.push(
+      '',
+      'UNVERIFIED MANUAL EDITS (NOT CLIENT-CONFIRMED):',
+      ...manualEditsList.map(
+        (rec) =>
+          `- ${BRIEF_FIELD_LABELS[rec.field]} [${rec.editKind} | ${rec.reviewState}]: ${rec.value} (Verified baseline: ${rec.baseVerifiedValue ?? TO_BE_CONFIRMED})`
+      )
+    );
+  }
 
   if (unresolvedConflicts.length > 0) {
     lines.push(

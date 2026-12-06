@@ -79,6 +79,7 @@ export const MOCK_MAPPINGS: Record<
         id: 'access',
         actor: 'customer',
         applicability: 'excluded',
+        accessPolicy: 'prohibited',
         constraint: 'No customer accounts',
         quote: 'No customer accounts',
         confidence: 'high',

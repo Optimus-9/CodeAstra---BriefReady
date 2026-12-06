@@ -1,26 +1,49 @@
 import type {
   ActorType,
-  ApplicabilityState,
   CapabilityId,
+  CapabilityReviewOverride,
   CapabilityState,
   ConflictFlag,
   DecisionNode,
   DraftBrief,
+  EditableBriefField,
+  ManualEditRecord,
+  ManualExplicitItemInput,
   ProjectState,
   RecordedReply,
   RequirementItem,
+  RequirementStatus,
   SemanticMappingCandidate,
   UserItemOverride,
 } from '../types/brief';
-import { buildDraftBrief } from './briefBuilder';
-import { rankClarificationQuestions } from './questionRanker';
-import { verifyMappingCandidates, verifyQuoteSpan } from './quoteVerifier';
+import {
+  buildDraftBrief,
+  buildVerifiedBaseBrief,
+  TO_BE_CONFIRMED,
+} from './briefBuilder';
+import {
+  cloneValue,
+  hasNonMandatoryAuthPolicy,
+  isCapabilityActorExcluded,
+  resolveActiveDecisionGraph,
+  validateDecisionSelection,
+} from './decisionValidator';
+import {
+  isItemConfirmedInScope,
+  rankClarificationQuestions,
+} from './questionRanker';
+import { verifyMappingCandidates } from './quoteVerifier';
 import {
   getCapabilityModule,
   getDecisionNode,
   isValidCapabilityId,
-  REGISTRY,
 } from './registry';
+
+export {
+  getCapabilityApplicability,
+  isCapabilityActorExcluded,
+  resolveActiveDecisionGraph,
+} from './decisionValidator';
 
 /** Input parameters for evaluating full session project state. */
 export interface EvaluateProjectStateParams {
@@ -29,267 +52,15 @@ export interface EvaluateProjectStateParams {
   mappingMode: 'ai' | 'manual';
   recordedReplies?: RecordedReply[];
   manualEdits?: Partial<DraftBrief>;
+  manualEditKinds?: Partial<Record<EditableBriefField, 'wording_edit' | 'unverified_fact'>>;
   userOverrides?: UserItemOverride[];
+  capabilityOverrides?: CapabilityReviewOverride[];
   priorConflicts?: ConflictFlag[];
 }
 
 /** Deterministic deep clone helper (zero external dependencies). */
 export function deepClone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => deepClone(item)) as unknown as T;
-  }
-  const copy: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    copy[k] = deepClone(v);
-  }
-  return copy as T;
-}
-
-/**
- * Resolves the actor-scoped applicability of a capability module.
- * Exclusions are strictly actor-scoped: e.g., excluding `access` for `customer`
- * returns `'excluded'` for `'customer'`, while leaving `'staff'`/`'admin'` unaffected.
- */
-export function getCapabilityApplicability(
-  capabilities: CapabilityState[],
-  capabilityId: CapabilityId,
-  actor?: ActorType
-): ApplicabilityState {
-  const validEntries = capabilities.filter(
-    (c) =>
-      c.id === capabilityId &&
-      c.reviewState !== 'unverified_quote' &&
-      c.reviewState !== 'rejected'
-  );
-  if (validEntries.length === 0) return 'inactive';
-
-  if (actor) {
-    const exactMatch = validEntries.find((c) => c.actor === actor);
-    if (exactMatch) return exactMatch.applicability;
-
-    const generalMatch = validEntries.find((c) => c.actor === 'general');
-    if (generalMatch) return generalMatch.applicability;
-
-    return 'inactive';
-  }
-
-  if (validEntries.some((c) => c.applicability === 'applicable')) {
-    return 'applicable';
-  }
-  if (validEntries.some((c) => c.applicability === 'conditional')) {
-    return 'conditional';
-  }
-  if (validEntries.some((c) => c.applicability === 'excluded')) {
-    return 'excluded';
-  }
-  return 'inactive';
-}
-
-/** Checks whether a specific capability+actor pair is explicitly excluded. */
-export function isCapabilityActorExcluded(
-  capabilities: CapabilityState[],
-  capabilityId: CapabilityId | undefined,
-  actor: ActorType
-): boolean {
-  if (!capabilityId) return false;
-  return getCapabilityApplicability(capabilities, capabilityId, actor) === 'excluded';
-}
-
-function isCapabilityApplicableOverall(
-  capabilities: CapabilityState[],
-  capabilityId: CapabilityId
-): boolean {
-  return capabilities.some(
-    (c) =>
-      c.id === capabilityId &&
-      c.applicability === 'applicable' &&
-      c.reviewState !== 'unverified_quote' &&
-      c.reviewState !== 'rejected'
-  );
-}
-
-/**
- * Pure cycle-safe BFS traversal of the curated 8-module decision graph.
- *
- * - Inactive capabilities do NOT generate fake Missing decisions.
- * - Actor-scoped exclusions suppress only decisions flagged `suppressedWhenActorExcluded`
- *   for that excluded actor.
- * - Conditional branches expand only when parent options are chosen.
- * - Shared dependencies are deduplicated via a `visited` set.
- */
-export function resolveActiveDecisionGraph(
-  capabilities: CapabilityState[],
-  selectedOptionsByDecision: Map<string, string[]>
-): DecisionNode[] {
-  const effectiveCaps = deepClone(capabilities);
-  const suppressed = new Set<string>();
-
-  // Activate extra capabilities unlocked by selected options (e.g. required_deposit -> payments)
-  for (const [decId, optionIds] of selectedOptionsByDecision.entries()) {
-    const node = getDecisionNode(decId);
-    if (!node) continue;
-    for (const optId of optionIds) {
-      const opt = node.options?.find((o) => o.id === optId);
-      if (!opt) continue;
-      for (const supId of opt.suppressesDecisions ?? []) {
-        suppressed.add(supId);
-      }
-      for (const extraCap of opt.activatesCapabilities ?? []) {
-        if (!isCapabilityApplicableOverall(effectiveCaps, extraCap)) {
-          const mod = getCapabilityModule(extraCap);
-          effectiveCaps.push({
-            id: extraCap,
-            actor: mod?.defaultActor ?? 'customer',
-            applicability: 'applicable',
-            spans: [],
-            confidence: 'high',
-            reviewState: 'human_verified',
-          });
-        }
-      }
-    }
-  }
-
-  // Apply actor-scoped exclusions
-  for (const dec of REGISTRY.decisions) {
-    if (
-      dec.suppressedWhenActorExcluded &&
-      isCapabilityActorExcluded(effectiveCaps, dec.capabilityId, dec.actor)
-    ) {
-      suppressed.add(dec.id);
-    }
-  }
-
-  const queue: string[] = [];
-  const enqueued = new Set<string>();
-
-  const enqueue = (decisionId: string): void => {
-    if (!enqueued.has(decisionId) && !suppressed.has(decisionId)) {
-      enqueued.add(decisionId);
-      queue.push(decisionId);
-    }
-  };
-
-  // Seed baseline decisions
-  for (const dec of REGISTRY.decisions) {
-    if (dec.isBaseline) {
-      enqueue(dec.id);
-    }
-  }
-
-  // Seed entry decisions of active capabilities
-  for (const mod of REGISTRY.capabilities) {
-    if (!isCapabilityApplicableOverall(effectiveCaps, mod.id)) continue;
-
-    for (const entryId of mod.entryDecisionIds) {
-      if (mod.id === 'access') {
-        const entryNode = getDecisionNode(entryId);
-        if (!entryNode) continue;
-        if (entryId === 'staff_authentication') {
-          const staffExcluded =
-            isCapabilityActorExcluded(effectiveCaps, 'access', 'staff') ||
-            isCapabilityActorExcluded(effectiveCaps, 'access', 'admin');
-          if (staffExcluded) continue;
-          const staffOrAdminApplicable =
-            getCapabilityApplicability(effectiveCaps, 'access', 'staff') ===
-              'applicable' ||
-            getCapabilityApplicability(effectiveCaps, 'access', 'admin') ===
-              'applicable';
-          if (!staffOrAdminApplicable) continue;
-        } else {
-          const capState = getCapabilityApplicability(
-            effectiveCaps,
-            'access',
-            entryNode.actor
-          );
-          if (capState !== 'applicable') continue;
-        }
-      }
-      enqueue(entryId);
-    }
-  }
-
-  // If admin module is active and staff access isn't excluded, staff authentication is relevant
-  if (
-    isCapabilityApplicableOverall(effectiveCaps, 'admin') &&
-    !isCapabilityActorExcluded(effectiveCaps, 'access', 'staff') &&
-    !isCapabilityActorExcluded(effectiveCaps, 'access', 'admin')
-  ) {
-    enqueue('staff_authentication');
-  }
-
-  // Also check any conditional decisions whose parent decision is already selected
-  const reverseDepends = new Map<string, string[]>();
-  for (const dec of REGISTRY.decisions) {
-    for (const dep of dec.dependsOn ?? []) {
-      const list = reverseDepends.get(dep.decisionId) ?? [];
-      list.push(dec.id);
-      reverseDepends.set(dep.decisionId, list);
-    }
-  }
-
-  const visited = new Set<string>();
-  const activeDecisions: DecisionNode[] = [];
-
-  while (queue.length > 0) {
-    const decId = queue.shift()!;
-    if (visited.has(decId) || suppressed.has(decId)) continue;
-
-    const dec = getDecisionNode(decId);
-    if (!dec) continue;
-
-    // Verify conditional dependencies
-    if (dec.dependsOn && dec.dependsOn.length > 0) {
-      const satisfied = dec.dependsOn.some((dep) => {
-        if (suppressed.has(dep.decisionId)) return false;
-        const chosen = selectedOptionsByDecision.get(dep.decisionId) ?? [];
-        return dep.optionIds.some((reqOpt) => chosen.includes(reqOpt));
-      });
-      if (!satisfied) continue;
-    }
-
-    visited.add(decId);
-    activeDecisions.push(dec);
-
-    const chosenOpts = selectedOptionsByDecision.get(decId) ?? [];
-    for (const optId of chosenOpts) {
-      const opt = dec.options?.find((o) => o.id === optId);
-      if (!opt) continue;
-      for (const nextId of opt.activatesDecisions ?? []) {
-        enqueue(nextId);
-      }
-    }
-    if (chosenOpts.length > 0) {
-      for (const dependentId of reverseDepends.get(decId) ?? []) {
-        enqueue(dependentId);
-      }
-    }
-  }
-
-  return activeDecisions;
-}
-
-function validateDecisionOptionSelection(
-  decision: DecisionNode,
-  selectedOptions: string[]
-): string | null {
-  const unique = Array.from(new Set(selectedOptions));
-  if (unique.length === 0) return null;
-
-  for (const [a, b] of decision.incompatiblePairs ?? []) {
-    if (unique.includes(a) && unique.includes(b)) {
-      return `Incompatible options selected on '${decision.id}': '${a}' cannot be combined with '${b}'.`;
-    }
-  }
-
-  if (!decision.allowMultiple && unique.length > 1) {
-    return `Decision '${decision.id}' allows only one option, but multiple were selected (${unique.join(', ')}).`;
-  }
-
-  return null;
+  return cloneValue(value);
 }
 
 function hasNegationPrefix(text: string): boolean {
@@ -304,6 +75,9 @@ function detectCustomerAccountPositiveIntent(text: string): boolean {
       text
     ) ||
     /\b(require|mandatory|enable|add|with)\b.*\b(customer\s+)?(accounts?|login|sign[\s-]?in)\b/i.test(
+      text
+    ) ||
+    /\bmake\s+(customer\s+)?(accounts?|login)\s+(required|mandatory)\b/i.test(
       text
     );
   if (!positiveMatch) return false;
@@ -328,6 +102,9 @@ function extractSubjectKeywords(constraintText: string): string[] {
     'to',
     'a',
     'an',
+    'must',
+    'should',
+    'need',
   ]);
   return constraintText
     .toLowerCase()
@@ -336,43 +113,103 @@ function extractSubjectKeywords(constraintText: string): string[] {
     .filter((w) => w.length > 2 && !stopWords.has(w));
 }
 
+function formatReplyValue(
+  decision: DecisionNode | undefined,
+  reply: RecordedReply
+): string {
+  const opts = (reply.selectedOptions ?? []).filter(
+    (o) => o !== 'undecided' && o !== 'other'
+  );
+  if (decision && opts.length > 0) {
+    const labels = opts.map((optId) => {
+      const found = decision.options?.find((o) => o.id === optId);
+      return found ? found.label : optId;
+    });
+    const labelStr = labels.join(' + ');
+    if (reply.text && reply.text.trim().length > 0) {
+      return `${labelStr} — ${reply.text.trim()}`;
+    }
+    return labelStr;
+  }
+  return reply.text.trim();
+}
+
 function detectReplyConflict(
   reply: RecordedReply,
   activeRequirements: RequirementItem[],
-  capabilities: CapabilityState[]
+  capabilities: CapabilityState[],
+  selectedOptionsByDecision: Map<string, string[]>
 ): ConflictFlag | null {
   const decision = reply.decisionId ? getDecisionNode(reply.decisionId) : undefined;
   const selectedOptions = reply.selectedOptions ?? [];
 
-  // 1. Incompatible options inside the reply itself
+  // 1. Incompatible options inside the reply itself on an active decision
   if (decision && selectedOptions.length > 0) {
-    const comboErr = validateDecisionOptionSelection(decision, selectedOptions);
-    if (comboErr) {
-      return {
-        id: `conflict_combo_${decision.id}_${reply.id}`,
-        existingItemId: `decision:${decision.id}`,
-        replyId: reply.id,
-        description: comboErr,
-        resolved: false,
-      };
+    const activeIds = new Set(
+      resolveActiveDecisionGraph(capabilities, selectedOptionsByDecision).map(
+        (d) => d.id
+      )
+    );
+    if (activeIds.has(decision.id)) {
+      const unique = Array.from(new Set(selectedOptions));
+      for (const [a, b] of decision.incompatiblePairs ?? []) {
+        if (unique.includes(a) && unique.includes(b)) {
+          return {
+            id: `conflict_combo_${decision.id}_${reply.id}`,
+            existingItemId: `decision:${decision.id}`,
+            replyId: reply.id,
+            description: `Incompatible options selected on '${decision.id}': '${a}' cannot be combined with '${b}'.`,
+            resolved: false,
+          };
+        }
+      }
+      if (!decision.allowMultiple && unique.length > 1) {
+        return {
+          id: `conflict_combo_${decision.id}_${reply.id}`,
+          existingItemId: `decision:${decision.id}`,
+          replyId: reply.id,
+          description: `Decision '${decision.id}' allows only one option, but multiple were selected (${unique.join(', ')}).`,
+          resolved: false,
+        };
+      }
     }
   }
 
-  // 2. Contradiction with explicit actor-scoped capability exclusions / negative constraints
-  const negativeConstraints = activeRequirements.filter(
-    (r) =>
-      r.status === 'Confirmed' &&
-      r.polarity === 'negative_constraint' &&
-      !r.supersededBy &&
-      r.reviewState !== 'rejected'
+  // 2. Contradiction with verified negative constraints (prohibited vs non-mandatory)
+  const verifiedConstraints = activeRequirements.filter((r) =>
+    isItemConfirmedInScope(r) && r.polarity === 'negative_constraint'
   );
 
-  for (const existing of negativeConstraints) {
-    // Customer accounts exclusion vs positive customer account selection or text
-    if (
-      existing.capabilityId === 'access' &&
-      existing.actor === 'customer'
-    ) {
+  const isNonMandatoryCustomerAuth = hasNonMandatoryAuthPolicy(
+    capabilities,
+    activeRequirements,
+    'access',
+    'customer'
+  );
+
+  for (const existing of verifiedConstraints) {
+    if (existing.capabilityId === 'access' && existing.actor === 'customer') {
+      if (isNonMandatoryCustomerAuth) {
+        // Non-mandatory policy allows optional_account / guest_only; only mandatory accounts conflict
+        const selectsMandatory =
+          reply.decisionId === 'customer_authentication' &&
+          selectedOptions.includes('required_account');
+        if (
+          selectsMandatory ||
+          detectCustomerAccountPositiveIntent(reply.text)
+        ) {
+          return {
+            id: `conflict_${existing.id}_${reply.id}`,
+            existingItemId: existing.id,
+            replyId: reply.id,
+            description: `Reply ("${reply.text}") contradicts confirmed constraint "${existing.value}". Human resolution required.`,
+            resolved: false,
+          };
+        }
+        continue;
+      }
+
+      // Prohibited customer accounts
       const selectsCustomerAccount =
         reply.decisionId === 'customer_authentication' &&
         selectedOptions.some(
@@ -390,9 +227,9 @@ function detectReplyConflict(
           resolved: false,
         };
       }
+      continue;
     }
 
-    // Generic negative constraint vs affirmative reply on same capability or keywords
     if (
       decision &&
       existing.capabilityId &&
@@ -403,7 +240,8 @@ function detectReplyConflict(
           opt !== 'guest_only' &&
           opt !== 'no_online_payment' &&
           opt !== 'no_deposit' &&
-          opt !== 'undecided'
+          opt !== 'undecided' &&
+          opt !== 'other'
       )
     ) {
       return {
@@ -435,7 +273,22 @@ function detectReplyConflict(
     }
   }
 
-  // Also check excluded capabilities even if no negative_constraint explicitItem existed
+  if (
+    isNonMandatoryCustomerAuth &&
+    ((reply.decisionId === 'customer_authentication' &&
+      selectedOptions.includes('required_account')) ||
+      detectCustomerAccountPositiveIntent(reply.text))
+  ) {
+    return {
+      id: `conflict_non_mandatory_access_customer_${reply.id}`,
+      existingItemId: 'cap_access_customer_non_mandatory',
+      replyId: reply.id,
+      description: `Reply ("${reply.text}") contradicts verified non-mandatory customer access policy. Human resolution required.`,
+      resolved: false,
+    };
+  }
+
+  // Verified excluded capability even without separate explicit negative item
   const customerAccessExcluded = isCapabilityActorExcluded(
     capabilities,
     'access',
@@ -458,20 +311,19 @@ function detectReplyConflict(
     };
   }
 
-  // 3. Contradiction with existing Confirmed value for the same decision/field
+  // 3. Contradiction with existing human-verified Confirmed value for the same decision/field
   if (decision) {
     const existingForDecision = activeRequirements.find(
       (r) =>
-        r.status === 'Confirmed' &&
-        !r.supersededBy &&
-        r.reviewState !== 'rejected' &&
+        isItemConfirmedInScope(r) &&
         (r.decisionId === decision.id || r.field === decision.field)
     );
     if (existingForDecision) {
       const nextSummary = formatReplyValue(decision, reply);
       if (
+        nextSummary.trim().length > 0 &&
         nextSummary.trim().toLowerCase() !==
-        existingForDecision.value.trim().toLowerCase()
+          existingForDecision.value.trim().toLowerCase()
       ) {
         return {
           id: `conflict_${existingForDecision.id}_${reply.id}`,
@@ -487,69 +339,219 @@ function detectReplyConflict(
   return null;
 }
 
-function formatReplyValue(
-  decision: DecisionNode | undefined,
-  reply: RecordedReply
-): string {
-  const opts = (reply.selectedOptions ?? []).filter((o) => o !== 'undecided');
-  if (decision && opts.length > 0) {
-    const labels = opts.map((optId) => {
-      const found = decision.options?.find((o) => o.id === optId);
-      return found ? found.label : optId;
-    });
-    const labelStr = labels.join(' + ');
-    if (reply.text && reply.text.trim().length > 0) {
-      return `${labelStr} — ${reply.text.trim()}`;
+function applyCapabilityOverride(
+  cap: CapabilityState,
+  override: CapabilityReviewOverride
+): void {
+  // Invalid or absent evidence can never be promoted to verified client capability facts
+  if (
+    cap.evidenceStatus === 'invalid_evidence' ||
+    cap.reviewState === 'unverified_quote'
+  ) {
+    if (override.reviewState === 'rejected') {
+      cap.reviewState = 'rejected';
+      cap.applicability = 'inactive';
     }
-    return labelStr;
+    return;
   }
-  return reply.text.trim();
+
+  if (cap.evidenceStatus === 'absent_evidence') {
+    if (override.reviewState === 'rejected') {
+      cap.reviewState = 'rejected';
+      cap.applicability = 'inactive';
+    }
+    // Absent evidence cannot establish confirmed exclusions or verified positive requirements
+    return;
+  }
+
+  if (override.reviewState === 'rejected') {
+    cap.reviewState = 'rejected';
+    // Rejecting a proposed exclusion restores normal clarification behavior instead of leaving it excluded
+    cap.applicability =
+      cap.proposedApplicability === 'excluded' ? 'conditional' : 'inactive';
+    return;
+  }
+
+  // Ambiguous repeated spans require explicit span selection before semantic verification
+  if (cap.hasAmbiguousEvidence && cap.candidateSpans?.length) {
+    const idx = override.selectedSpanIndex;
+    if (
+      idx === undefined ||
+      idx < 0 ||
+      idx >= cap.candidateSpans.length
+    ) {
+      return;
+    }
+    cap.spans = [cap.candidateSpans[idx]];
+    cap.selectedSpanIndex = idx;
+    cap.hasAmbiguousEvidence = false;
+    cap.evidenceStatus = 'verified_source';
+  }
+
+  cap.reviewState = 'human_verified';
+  if (cap.proposedApplicability === 'excluded') {
+    cap.applicability =
+      cap.accessPolicy === 'non_mandatory' ? 'applicable' : 'excluded';
+  } else {
+    cap.applicability = 'applicable';
+  }
 }
 
-function isSubstantiveReply(reply: RecordedReply): boolean {
-  const opts = reply.selectedOptions ?? [];
-  const onlyUndecided =
-    opts.length > 0 &&
-    opts.every((o) => o === 'undecided') &&
-    (!reply.text || /^undecided$/i.test(reply.text.trim()));
-  if (onlyUndecided) return false;
-  return opts.length > 0 || reply.text.trim().length > 0;
-}
-
-function computeStateInternal(
-  params: EvaluateProjectStateParams
-): ProjectState {
+function computeStateInternal(params: EvaluateProjectStateParams): ProjectState {
   const {
     originalRequest,
     mapping,
     mappingMode,
     recordedReplies = [],
     manualEdits = {},
+    manualEditKinds = {},
     userOverrides = [],
+    capabilityOverrides = [],
     priorConflicts = [],
   } = params;
 
   const verified = verifyMappingCandidates(originalRequest, mapping, {
-    allowUnquotedManual: mappingMode === 'manual',
+    mappingMode,
   });
 
-  const capabilities = deepClone(verified.capabilities);
+  const capabilities = cloneValue(verified.capabilities);
   const requirements: RequirementItem[] = [
-    ...deepClone(verified.explicitItems),
-    ...deepClone(verified.vagueTerms),
+    ...cloneValue(verified.explicitItems),
+    ...cloneValue(verified.vagueTerms),
   ];
 
-  // Ensure verified excluded capabilities also surface as Confirmed negative constraints
+  // 1. Apply capability-level human review overrides
+  for (const capOverride of capabilityOverrides) {
+    const targetCap = capabilities.find(
+      (c) => c.id === capOverride.capabilityId && c.actor === capOverride.actor
+    );
+    if (!targetCap) continue;
+    applyCapabilityOverride(targetCap, capOverride);
+  }
+
+  // 2. Apply item-level human review overrides (strictly respecting evidence integrity & capability status)
+  for (const override of userOverrides) {
+    const target = requirements.find((r) => r.id === override.itemId);
+    if (!target) continue;
+
+    if (
+      target.evidenceStatus === 'invalid_evidence' ||
+      target.evidenceStatus === 'absent_evidence' ||
+      target.reviewState === 'unverified_quote'
+    ) {
+      if (override.reviewState === 'rejected') {
+        target.reviewState = 'rejected';
+        target.applicability = 'inactive';
+      }
+      continue;
+    }
+
+    if (override.reviewState === 'rejected') {
+      target.reviewState = 'rejected';
+      target.applicability = 'inactive';
+      // Rejecting a proposed negative constraint exclusion restores capability clarification
+      if (
+        target.polarity === 'negative_constraint' &&
+        target.capabilityId
+      ) {
+        const linkedCap = capabilities.find(
+          (c) =>
+            c.id === target.capabilityId &&
+            c.actor === target.actor &&
+            c.proposedApplicability === 'excluded'
+        );
+        if (linkedCap) {
+          linkedCap.reviewState = 'rejected';
+          linkedCap.applicability = 'conditional';
+        }
+      }
+      continue;
+    }
+
+    // Ambiguous repeated spans require explicit selectedSpanIndex before verification
+    if (target.hasAmbiguousEvidence && target.candidateSpans?.length) {
+      const idx = override.selectedSpanIndex;
+      if (
+        idx === undefined ||
+        idx < 0 ||
+        idx >= target.candidateSpans.length
+      ) {
+        continue;
+      }
+      target.spans = [target.candidateSpans[idx]];
+      target.selectedSpanIndex = idx;
+      target.hasAmbiguousEvidence = false;
+      target.evidenceStatus = 'verified_source';
+    }
+
+    // Cannot approve an item belonging to an explicitly rejected positive capability
+    if (target.capabilityId && target.polarity === 'positive') {
+      const matchingCap = capabilities.find(
+        (c) =>
+          c.id === target.capabilityId &&
+          (c.actor === target.actor || c.actor === 'general' || target.owner === 'shared')
+      );
+      if (matchingCap && matchingCap.reviewState === 'rejected') {
+        continue;
+      }
+    }
+
+    target.reviewState = 'human_verified';
+    if (override.status) {
+      target.status = override.status;
+    }
+
+    // Approving a verified exclusion item also verifies its linked capability exclusion
+    if (target.polarity === 'negative_constraint' && target.capabilityId) {
+      const linkedCap = capabilities.find(
+        (c) =>
+          c.id === target.capabilityId &&
+          c.actor === target.actor &&
+          c.proposedApplicability === 'excluded' &&
+          c.reviewState === 'ai_candidate' &&
+          c.evidenceStatus === 'verified_source'
+      );
+      if (linkedCap) {
+        linkedCap.reviewState = 'human_verified';
+        linkedCap.applicability =
+          linkedCap.accessPolicy === 'non_mandatory'
+            ? 'applicable'
+            : 'excluded';
+      }
+    }
+  }
+
+  // Propagate capability rejections to unreviewed items on that capability
+  for (const cap of capabilities) {
+    if (cap.reviewState !== 'rejected') continue;
+    for (const req of requirements) {
+      if (req.capabilityId !== cap.id || req.actor !== cap.actor) continue;
+      if (req.reviewState !== 'ai_candidate') continue;
+      if (cap.proposedApplicability === 'excluded') {
+        if (req.polarity === 'negative_constraint') {
+          req.reviewState = 'rejected';
+          req.applicability = 'inactive';
+        }
+      } else {
+        req.reviewState = 'rejected';
+        req.applicability = 'inactive';
+      }
+    }
+  }
+
+  // 3. Ensure human-verified excluded capabilities surface as Confirmed negative constraints
   for (const cap of capabilities) {
     if (
       cap.applicability === 'excluded' &&
-      cap.reviewState !== 'unverified_quote'
+      cap.reviewState === 'human_verified' &&
+      cap.evidenceStatus === 'verified_source'
     ) {
       const alreadyExists = requirements.some(
         (r) =>
           r.polarity === 'negative_constraint' &&
           r.capabilityId === cap.id &&
-          r.actor === cap.actor
+          r.actor === cap.actor &&
+          r.reviewState !== 'rejected'
       );
       if (!alreadyExists) {
         requirements.push({
@@ -561,39 +563,130 @@ function computeStateInternal(
           polarity: 'negative_constraint',
           owner: 'shared',
           actor: cap.actor,
-          spans: deepClone(cap.spans),
-          reason: `Explicit actor-scoped exclusion for ${cap.actor}.`,
-          reviewState: cap.reviewState,
+          spans: cloneValue(cap.spans),
+          evidenceStatus: 'verified_source',
+          reason: `Verified actor-scoped exclusion for ${cap.actor}.`,
+          reviewState: 'human_verified',
           capabilityId: cap.id,
         });
       }
     }
+
+    // P1-2: Uncertain capability asks for human confirmation before activating full module graph
+    if (
+      cap.confidence === 'uncertain' &&
+      cap.reviewState === 'ai_candidate' &&
+      cap.applicability === 'conditional' &&
+      cap.evidenceStatus === 'verified_source'
+    ) {
+      const mod = getCapabilityModule(cap.id);
+      requirements.push({
+        id: `req_confirm_cap_${cap.id}_${cap.actor}`,
+        field: `confirm_capability_${cap.id}`,
+        value: mod?.name ?? cap.id,
+        status: 'Unclear',
+        applicability: 'conditional',
+        polarity: 'positive',
+        owner: 'shared',
+        actor: cap.actor,
+        spans: cloneValue(cap.spans),
+        evidenceStatus: 'verified_source',
+        reason: `AI mapped "${cap.spans[0]?.quote ?? cap.id}" with uncertain confidence; confirm whether ${mod?.name ?? cap.id} is actually needed.`,
+        reviewState: 'ai_candidate',
+        capabilityId: cap.id,
+      });
+    }
   }
 
-  // Apply user review overrides (Confirm / Reject), never promoting unverified_quote
-  for (const override of userOverrides) {
-    const target = requirements.find((r) => r.id === override.itemId);
-    if (!target) continue;
-    if (target.reviewState === 'unverified_quote') {
-      if (override.reviewState === 'rejected') {
-        target.reviewState = 'rejected';
-        target.applicability = 'inactive';
-      }
+  // 4. Validate and apply accepted initial explicit decisions (P0-3) via shared validator
+  const selectedOptionsByDecision = new Map<string, string[]>();
+
+  // First flag invalid decision/option bindings even on unreviewed items so invalid mappings cannot pass silently
+  for (const item of requirements) {
+    if (!item.decisionId && !item.selectedOptions?.length) continue;
+    if (!item.decisionId) continue;
+
+    const decision = getDecisionNode(item.decisionId);
+    if (!decision) {
+      item.status = 'Unclear';
+      item.reason = `Invalid decisionId '${item.decisionId}' not in registry. ${item.reason}`;
+      item.decisionId = undefined;
+      item.selectedOptions = undefined;
       continue;
     }
-    target.reviewState = override.reviewState;
-    if (override.reviewState === 'rejected') {
-      target.applicability = 'inactive';
-    } else if (override.status) {
-      target.status = override.status;
+
+    if (item.selectedOptions?.length) {
+      const validIds = new Set((decision.options ?? []).map((o) => o.id));
+      const hasUnknownOpt = item.selectedOptions.some((o) => !validIds.has(o));
+      const unique = Array.from(new Set(item.selectedOptions));
+      const hasPairConflict = (decision.incompatiblePairs ?? []).some(
+        ([a, b]) => unique.includes(a) && unique.includes(b)
+      );
+      const violatesSingleSelect = !decision.allowMultiple && unique.length > 1;
+      if (hasUnknownOpt || hasPairConflict || violatesSingleSelect) {
+        item.status = 'Unclear';
+        item.reason = `Invalid option selection for '${item.decisionId}'. ${item.reason}`;
+        item.decisionId = undefined;
+        item.selectedOptions = undefined;
+      }
     }
   }
 
+  // Two-pass topological activation for human-verified explicit initial items
+  for (let pass = 0; pass < 2; pass++) {
+    const activeIds = new Set(
+      resolveActiveDecisionGraph(capabilities, selectedOptionsByDecision).map(
+        (d) => d.id
+      )
+    );
+    for (const item of requirements) {
+      if (!isItemConfirmedInScope(item) || !item.decisionId) continue;
+      const validation = validateDecisionSelection({
+        decisionId: item.decisionId,
+        selectedOptions: item.selectedOptions,
+        text: item.value,
+        capabilities,
+        requirements,
+        selectedOptionsByDecision,
+        activeDecisionIds: activeIds,
+      });
+
+      if (!validation.valid) {
+        if (pass === 1) {
+          item.status = 'Unclear';
+          item.reason = `${validation.errors.join(' ')} ${item.reason}`;
+          item.decisionId = undefined;
+          item.selectedOptions = undefined;
+        }
+        continue;
+      }
+
+      if (validation.resolved && validation.concreteOptions.length > 0) {
+        selectedOptionsByDecision.set(
+          item.decisionId,
+          validation.concreteOptions
+        );
+        const dec = getDecisionNode(item.decisionId);
+        if (dec?.mergeGroup) {
+          for (const req of requirements) {
+            if (
+              req.status === 'Unclear' &&
+              req.mergeGroup === dec.mergeGroup &&
+              !req.supersededBy
+            ) {
+              req.supersededBy = item.id;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Process recorded client replies cleanly using shared validator & conflict detection
   const priorConflictByReply = new Map<string, ConflictFlag>(
-    priorConflicts.map((c) => [c.replyId, deepClone(c)])
+    priorConflicts.map((c) => [c.replyId, cloneValue(c)])
   );
   const conflicts: ConflictFlag[] = [];
-  const selectedOptionsByDecision = new Map<string, string[]>();
 
   for (const reply of recordedReplies) {
     const existingConflict = priorConflictByReply.get(reply.id);
@@ -611,7 +704,6 @@ function computeStateInternal(
           supersededItem.supersededBy = reply.id;
           supersededItem.applicability = 'inactive';
         }
-        // If superseding an actor exclusion on capability, lift the exclusion
         if (
           supersededItem?.capabilityId &&
           supersededItem.polarity === 'negative_constraint'
@@ -623,6 +715,7 @@ function computeStateInternal(
               cap.applicability === 'excluded'
             ) {
               cap.applicability = 'applicable';
+              cap.accessPolicy = undefined;
               cap.constraint = undefined;
             }
           }
@@ -631,13 +724,19 @@ function computeStateInternal(
           for (const cap of capabilities) {
             if (cap.id === 'access' && cap.actor === 'customer') {
               cap.applicability = 'applicable';
+              cap.accessPolicy = undefined;
               cap.constraint = undefined;
             }
           }
         }
       }
     } else {
-      const detected = detectReplyConflict(reply, requirements, capabilities);
+      const detected = detectReplyConflict(
+        reply,
+        requirements,
+        capabilities,
+        selectedOptionsByDecision
+      );
       if (detected) {
         conflicts.push(
           existingConflict ? { ...detected, id: existingConflict.id } : detected
@@ -650,26 +749,121 @@ function computeStateInternal(
       ? getDecisionNode(reply.decisionId)
       : undefined;
 
-    if (!isSubstantiveReply(reply)) continue;
+    if (reply.decisionId) {
+      const validation = validateDecisionSelection({
+        decisionId: reply.decisionId,
+        selectedOptions: reply.selectedOptions,
+        text: reply.text,
+        acceptedAsSufficient: reply.acceptedAsSufficient,
+        capabilities,
+        requirements,
+        selectedOptionsByDecision,
+      });
 
-    const concreteOptions = (reply.selectedOptions ?? []).filter(
-      (o) => o !== 'undecided' && o !== 'other'
-    );
-    if (decision && concreteOptions.length > 0) {
-      selectedOptionsByDecision.set(decision.id, concreteOptions);
+      if (!validation.valid) {
+        // Invalid decision/option/inactive reply must NOT create confirmed requirement or resolve anything
+        continue;
+      }
+
+      if (!validation.resolved) {
+        // Unresolved replies (`Other` without acceptance, `Undecided`, ambiguous text) stay Unclear and open
+        requirements.push({
+          id: `req_reply_${reply.id}`,
+          field: decision?.field ?? `reply_${reply.id}`,
+          value: reply.text.trim() || (reply.selectedOptions ?? []).join(', ') || 'Undecided',
+          status: 'Unclear',
+          applicability: 'conditional',
+          polarity: 'positive',
+          owner: decision?.owner ?? 'shared',
+          actor: decision?.actor ?? 'general',
+          spans:
+            reply.text.trim().length > 0
+              ? [
+                  {
+                    sourceId: reply.id,
+                    start: 0,
+                    end: reply.text.length,
+                    quote: reply.text,
+                    verified: true,
+                  },
+                ]
+              : [],
+          evidenceStatus:
+            reply.text.trim().length > 0 ? 'verified_source' : 'absent_evidence',
+          reason: `Open/unresolved client reply recorded (${reply.sourceNote}); clarification still required.`,
+          reviewState: 'human_verified',
+          decisionId: decision?.id,
+          selectedOptions: reply.selectedOptions
+            ? [...reply.selectedOptions]
+            : undefined,
+          capabilityId: decision?.capabilityId,
+          mergeGroup: decision?.mergeGroup,
+        });
+        continue;
+      }
+
+      if (decision && validation.concreteOptions.length > 0) {
+        selectedOptionsByDecision.set(decision.id, validation.concreteOptions);
+      }
+
+      const formattedValue = formatReplyValue(decision, reply);
+      requirements.push({
+        id: `req_reply_${reply.id}`,
+        field: decision?.field ?? `reply_${reply.id}`,
+        value: formattedValue,
+        status: 'Confirmed',
+        applicability: 'applicable',
+        polarity: 'positive',
+        owner: decision?.owner ?? 'shared',
+        actor: decision?.actor ?? 'general',
+        spans: [
+          {
+            sourceId: reply.id,
+            start: 0,
+            end: reply.text.length,
+            quote: reply.text,
+            verified: true,
+          },
+        ],
+        evidenceStatus: 'verified_source',
+        reason: `Confirmed via recorded client reply (${reply.sourceNote}).`,
+        reviewState: 'human_verified',
+        decisionId: decision?.id,
+        selectedOptions:
+          validation.concreteOptions.length > 0
+            ? validation.concreteOptions
+            : reply.selectedOptions
+              ? [...reply.selectedOptions]
+              : undefined,
+        capabilityId: decision?.capabilityId,
+        mergeGroup: decision?.mergeGroup,
+      });
+
+      if (decision?.mergeGroup) {
+        for (const req of requirements) {
+          if (
+            req.status === 'Unclear' &&
+            req.mergeGroup === decision.mergeGroup &&
+            !req.supersededBy
+          ) {
+            req.supersededBy = reply.id;
+          }
+        }
+      }
+      continue;
     }
 
-    const formattedValue = formatReplyValue(decision, reply);
-    const replyReqId = `req_reply_${reply.id}`;
+    // Non-decision free-text reply (no decisionId)
+    if (reply.text.trim().length === 0) continue;
     requirements.push({
-      id: replyReqId,
-      field: decision?.field ?? `reply_${reply.id}`,
-      value: formattedValue,
+      id: `req_reply_${reply.id}`,
+      field: `reply_${reply.id}`,
+      value: reply.text.trim(),
       status: 'Confirmed',
       applicability: 'applicable',
       polarity: 'positive',
-      owner: decision?.owner ?? 'shared',
-      actor: decision?.actor ?? 'general',
+      owner: 'shared',
+      actor: 'general',
       spans: [
         {
           sourceId: reply.id,
@@ -679,50 +873,60 @@ function computeStateInternal(
           verified: true,
         },
       ],
+      evidenceStatus: 'verified_source',
       reason: `Confirmed via recorded client reply (${reply.sourceNote}).`,
       reviewState: 'human_verified',
-      decisionId: decision?.id,
-      capabilityId: decision?.capabilityId,
-      mergeGroup: decision?.mergeGroup,
     });
-
-    // Supersede vague terms in the same mergeGroup once answered by a reply
-    if (decision?.mergeGroup) {
-      for (const req of requirements) {
-        if (
-          req.status === 'Unclear' &&
-          req.mergeGroup === decision.mergeGroup &&
-          !req.supersededBy
-        ) {
-          req.supersededBy = reply.id;
-        }
-      }
-    }
   }
 
-  // Record manual brief edits explicitly as user_edited_unverified without client evidence
+  // 6. Record manual brief edits with provenance distinguishing wording edits vs unsupported factual edits (P1-3)
+  const verifiedBaseBrief = buildVerifiedBaseBrief(requirements);
   const cleanManualEdits: Partial<DraftBrief> = {};
+  const manualEditRecords: Partial<Record<EditableBriefField, ManualEditRecord>> = {};
+
   for (const [key, val] of Object.entries(manualEdits)) {
     if (key === 'deliverablesChecklist') continue;
     if (typeof val === 'string' && val.trim().length > 0) {
-      (cleanManualEdits as Record<string, string>)[key] = val.trim();
+      const fieldKey = key as EditableBriefField;
+      const trimmed = val.trim();
+      cleanManualEdits[fieldKey] = trimmed;
+
+      const baseValue = verifiedBaseBrief[fieldKey];
+      const hasVerifiedBase =
+        typeof baseValue === 'string' && baseValue !== TO_BE_CONFIRMED;
+      const explicitKind = manualEditKinds[fieldKey];
+      const editKind: ManualEditRecord['editKind'] =
+        explicitKind ?? (hasVerifiedBase ? 'wording_edit' : 'unverified_fact');
+
+      manualEditRecords[fieldKey] = {
+        field: fieldKey,
+        value: trimmed,
+        editKind,
+        baseVerifiedValue: hasVerifiedBase ? baseValue : undefined,
+        reviewState: 'user_edited_unverified',
+      };
+
       requirements.push({
         id: `req_manual_edit_${key}`,
         field: `manual_edit_${key}`,
-        value: val.trim(),
+        value: trimmed,
         status: 'Unclear',
         applicability: 'conditional',
         polarity: 'positive',
         owner: 'shared',
         actor: 'general',
         spans: [],
-        reason: `Inline manual brief edit to '${key}' without supporting client evidence.`,
+        evidenceStatus: 'absent_evidence',
+        reason:
+          editKind === 'wording_edit'
+            ? `Unverified wording edit to '${key}' (verified baseline: ${baseValue}).`
+            : `Inline manual factual edit to '${key}' without supporting client evidence.`,
         reviewState: 'user_edited_unverified',
       });
     }
   }
 
-  // Traverse active decision graph
+  // 7. Traverse active decision graph
   const activeDecisions = resolveActiveDecisionGraph(
     capabilities,
     selectedOptionsByDecision
@@ -732,18 +936,14 @@ function computeStateInternal(
   for (const decision of activeDecisions) {
     const alreadyAnswered = requirements.some(
       (r) =>
-        r.status === 'Confirmed' &&
-        !r.supersededBy &&
-        r.reviewState !== 'rejected' &&
-        r.reviewState !== 'unverified_quote' &&
-        r.reviewState !== 'user_edited_unverified' &&
+        isItemConfirmedInScope(r) &&
         (r.decisionId === decision.id || r.field === decision.field)
     );
     if (!alreadyAnswered) {
       requirements.push({
         id: `req_missing_${decision.id}`,
         field: decision.field,
-        value: 'To be confirmed',
+        value: TO_BE_CONFIRMED,
         status: 'Missing',
         applicability: 'applicable',
         polarity: 'positive',
@@ -763,7 +963,11 @@ function computeStateInternal(
     requirements,
     activeDecisions,
     recordedReplies,
-    { conflicts }
+    {
+      conflicts,
+      capabilities,
+      selectedOptionsByDecision,
+    }
   );
 
   const draftBrief = buildDraftBrief(requirements, cleanManualEdits);
@@ -774,9 +978,11 @@ function computeStateInternal(
     capabilities,
     requirements,
     unmappedCandidates: verified.unmappedCandidates,
-    recordedReplies: deepClone(recordedReplies),
+    recordedReplies: cloneValue(recordedReplies),
     conflicts,
     manualBriefEdits: cleanManualEdits,
+    manualEditRecords:
+      Object.keys(manualEditRecords).length > 0 ? manualEditRecords : undefined,
     questions,
     blockers,
     draftBrief,
@@ -784,13 +990,106 @@ function computeStateInternal(
 }
 
 /**
- * Evaluates a client request + mapping + recorded replies + manual edits into a
- * complete, deterministic `ProjectState` in memory (<100ms, zero network/DOM access).
+ * Evaluates a client request + mapping + review overrides + recorded replies + manual edits
+ * into a complete, deterministic `ProjectState` in memory (<100ms, zero network/DOM access).
  */
 export function evaluateProjectState(
   params: EvaluateProjectStateParams
 ): ProjectState {
   return computeStateInternal(params);
+}
+
+/**
+ * Applies a human review decision (`human_verified` or `rejected`) to a requirement item
+ * (plus optional `selectedSpanIndex` for ambiguous repeated quotes) and recalculates state.
+ */
+export function reviewRequirementItem(
+  state: ProjectState,
+  itemId: string,
+  decision: 'human_verified' | 'rejected',
+  options?: { status?: RequirementStatus; selectedSpanIndex?: number }
+): ProjectState {
+  const userOverrides = extractOverridesFromState(state).filter(
+    (o) => o.itemId !== itemId
+  );
+  const existing = state.requirements.find((r) => r.id === itemId);
+  userOverrides.push({
+    itemId,
+    reviewState: decision,
+    status: options?.status ?? existing?.status,
+    selectedSpanIndex: options?.selectedSpanIndex ?? existing?.selectedSpanIndex,
+  });
+
+  return computeStateInternal({
+    originalRequest: state.originalRequest,
+    mapping: reconstructMappingFromState(state),
+    mappingMode: state.mappingMode,
+    recordedReplies: state.recordedReplies,
+    manualEdits: state.manualBriefEdits,
+    manualEditKinds: extractManualEditKinds(state),
+    userOverrides,
+    capabilityOverrides: extractCapabilityOverridesFromState(state),
+    priorConflicts: state.conflicts,
+  });
+}
+
+/**
+ * Applies a human review decision (`human_verified` or `rejected`) to a capability candidate
+ * (`capabilityId` + `actor`), propagating approvals/rejections cleanly across the graph.
+ */
+export function reviewCapability(
+  state: ProjectState,
+  capabilityId: CapabilityId,
+  actor: ActorType,
+  decision: 'human_verified' | 'rejected',
+  options?: { selectedSpanIndex?: number }
+): ProjectState {
+  const capabilityOverrides = extractCapabilityOverridesFromState(state).filter(
+    (c) => !(c.capabilityId === capabilityId && c.actor === actor)
+  );
+  const existing = state.capabilities.find(
+    (c) => c.id === capabilityId && c.actor === actor
+  );
+  capabilityOverrides.push({
+    capabilityId,
+    actor,
+    reviewState: decision,
+    selectedSpanIndex: options?.selectedSpanIndex ?? existing?.selectedSpanIndex,
+  });
+
+  return computeStateInternal({
+    originalRequest: state.originalRequest,
+    mapping: reconstructMappingFromState(state),
+    mappingMode: state.mappingMode,
+    recordedReplies: state.recordedReplies,
+    manualEdits: state.manualBriefEdits,
+    manualEditKinds: extractManualEditKinds(state),
+    userOverrides: extractOverridesFromState(state),
+    capabilityOverrides,
+    priorConflicts: state.conflicts,
+  });
+}
+
+/**
+ * Updates inline manual brief edits while preserving existing human reviews, replies,
+ * and `user_edited_unverified` provenance.
+ */
+export function updateManualBriefEdits(
+  state: ProjectState,
+  manualEdits: Partial<DraftBrief>,
+  editKinds?: Partial<Record<EditableBriefField, 'wording_edit' | 'unverified_fact'>>
+): ProjectState {
+  return computeStateInternal({
+    originalRequest: state.originalRequest,
+    mapping: reconstructMappingFromState(state),
+    mappingMode: state.mappingMode,
+    recordedReplies: state.recordedReplies,
+    manualEdits,
+    manualEditKinds: editKinds ?? extractManualEditKinds(state),
+    userOverrides: extractOverridesFromState(state),
+    capabilityOverrides: extractCapabilityOverridesFromState(state),
+    priorConflicts: state.conflicts,
+  });
 }
 
 /**
@@ -802,16 +1101,17 @@ export function recordClientReply(
   state: ProjectState,
   reply: RecordedReply
 ): ProjectState {
-  const nextReplies = [...deepClone(state.recordedReplies), deepClone(reply)];
-  const reconstructedMapping = reconstructMappingFromState(state);
+  const nextReplies = [...cloneValue(state.recordedReplies), cloneValue(reply)];
 
   return computeStateInternal({
     originalRequest: state.originalRequest,
-    mapping: reconstructedMapping,
+    mapping: reconstructMappingFromState(state),
     mappingMode: state.mappingMode,
     recordedReplies: nextReplies,
     manualEdits: state.manualBriefEdits,
+    manualEditKinds: extractManualEditKinds(state),
     userOverrides: extractOverridesFromState(state),
+    capabilityOverrides: extractCapabilityOverridesFromState(state),
     priorConflicts: state.conflicts,
   });
 }
@@ -825,7 +1125,7 @@ export function resolveConflict(
   conflictId: string,
   action: 'keep_original' | 'supersede_with_reply'
 ): ProjectState {
-  const nextConflicts = deepClone(state.conflicts).map((c) =>
+  const nextConflicts = cloneValue(state.conflicts).map((c) =>
     c.id === conflictId ? { ...c, resolved: true, resolution: action } : c
   );
 
@@ -835,14 +1135,21 @@ export function resolveConflict(
     mappingMode: state.mappingMode,
     recordedReplies: state.recordedReplies,
     manualEdits: state.manualBriefEdits,
+    manualEditKinds: extractManualEditKinds(state),
     userOverrides: extractOverridesFromState(state),
+    capabilityOverrides: extractCapabilityOverridesFromState(state),
     priorConflicts: nextConflicts,
   });
 }
 
 /**
  * Constructs a `SemanticMappingCandidate` directly from user-selected capabilities
- * in Manual Mode so the full reasoning graph runs locally with zero AI calls.
+ * and/or explicit manual requirements in Manual Mode so the full reasoning graph runs
+ * locally with zero AI calls.
+ *
+ * - Never discards invalid quotes (preserves them so `verifyMappingCandidates` flags `invalid_evidence`).
+ * - Never fabricates quotes when absent (`absent_evidence`).
+ * - Generates source-backed positive and negative manual items ready for human review.
  */
 export function createManualMapping(
   originalRequest: string,
@@ -851,7 +1158,10 @@ export function createManualMapping(
     actor: ActorType;
     excluded?: boolean;
     quote?: string;
-  }>
+    confidence?: 'high' | 'uncertain';
+    accessPolicy?: CapabilityState['accessPolicy'];
+  }>,
+  manualItems?: ManualExplicitItemInput[]
 ): SemanticMappingCandidate {
   const capabilities: SemanticMappingCandidate['capabilities'] = [];
   const explicitItems: SemanticMappingCandidate['explicitItems'] = [];
@@ -868,33 +1178,67 @@ export function createManualMapping(
       continue;
     }
 
-    const span = sel.quote ? verifyQuoteSpan(originalRequest, sel.quote) : null;
-    const verifiedQuote = span ? span.quote : '';
+    const rawQuote = typeof sel.quote === 'string' ? sel.quote : '';
 
     capabilities.push({
       id: sel.id,
       actor: sel.actor,
       applicability: sel.excluded ? 'excluded' : 'candidate_active',
+      accessPolicy: sel.accessPolicy,
       constraint: sel.excluded
-        ? verifiedQuote || `Excluded ${sel.id} for ${sel.actor}`
+        ? rawQuote.trim() || `Excluded ${sel.id} for ${sel.actor}`
         : undefined,
-      quote: verifiedQuote,
-      confidence: 'high',
+      quote: rawQuote,
+      confidence: sel.confidence ?? 'high',
     });
 
     if (sel.excluded) {
       explicitItems.push({
         field: `${sel.id}_${sel.actor}_exclusion`,
-        value: verifiedQuote || `No ${sel.id} for ${sel.actor}`,
+        value: rawQuote.trim() || `No ${sel.id} for ${sel.actor}`,
         status: 'Confirmed',
         polarity: 'negative_constraint',
         owner: 'shared',
         actor: sel.actor,
-        quote: verifiedQuote,
+        quote: rawQuote,
         reason: `Manual Mode exclusion for ${sel.id} (${sel.actor}).`,
         capabilityId: sel.id,
       });
+    } else if (
+      rawQuote.trim().length > 0 &&
+      !(manualItems ?? []).some((m) => m.capabilityId === sel.id)
+    ) {
+      const mod = getCapabilityModule(sel.id);
+      explicitItems.push({
+        field: `${sel.id}_scope`,
+        value: rawQuote.trim(),
+        status: 'Confirmed',
+        polarity: 'positive',
+        owner: mod?.defaultActor === 'client' ? 'client' : 'builder',
+        actor: sel.actor,
+        quote: rawQuote,
+        reason: `Manual source-backed requirement for ${mod?.name ?? sel.id}.`,
+        capabilityId: sel.id,
+      });
     }
+  }
+
+  for (const item of manualItems ?? []) {
+    explicitItems.push({
+      field: item.field,
+      value: item.value,
+      status: 'Confirmed',
+      polarity: item.polarity,
+      owner: item.owner,
+      actor: item.actor,
+      quote: item.quote ?? '',
+      reason: item.reason ?? 'Manual Mode source-backed requirement.',
+      capabilityId: item.capabilityId,
+      decisionId: item.decisionId,
+      selectedOptions: item.selectedOptions
+        ? [...item.selectedOptions]
+        : undefined,
+    });
   }
 
   return {
@@ -911,10 +1255,10 @@ function reconstructMappingFromState(
 ): SemanticMappingCandidate {
   const capabilities: SemanticMappingCandidate['capabilities'] = [];
   for (const cap of state.capabilities) {
-    // Only preserve original/verified or unverified candidate entries (exclude runtime option activations without spans unless manual)
     if (
       cap.spans.length === 0 &&
       cap.reviewState === 'human_verified' &&
+      cap.evidenceStatus !== 'absent_evidence' &&
       state.mappingMode === 'ai'
     ) {
       continue;
@@ -923,7 +1267,9 @@ function reconstructMappingFromState(
       id: cap.id,
       actor: cap.actor,
       applicability:
-        cap.applicability === 'excluded' ? 'excluded' : 'candidate_active',
+        cap.proposedApplicability ??
+        (cap.applicability === 'excluded' ? 'excluded' : 'candidate_active'),
+      accessPolicy: cap.accessPolicy,
       constraint: cap.constraint,
       quote:
         cap.spans[0]?.quote ??
@@ -941,7 +1287,8 @@ function reconstructMappingFromState(
       req.id.startsWith('req_missing_') ||
       req.id.startsWith('req_reply_') ||
       req.id.startsWith('req_manual_edit_') ||
-      req.id.startsWith('req_excl_')
+      req.id.startsWith('req_excl_') ||
+      req.id.startsWith('req_confirm_cap_')
     ) {
       continue;
     }
@@ -967,6 +1314,10 @@ function reconstructMappingFromState(
       quote: req.spans[0]?.quote ?? req.unverifiedQuote ?? '',
       reason: req.reason,
       capabilityId: req.capabilityId,
+      decisionId: req.decisionId,
+      selectedOptions: req.selectedOptions
+        ? [...req.selectedOptions]
+        : undefined,
     });
   }
 
@@ -991,15 +1342,47 @@ function extractOverridesFromState(state: ProjectState): UserItemOverride[] {
   const overrides: UserItemOverride[] = [];
   for (const req of state.requirements) {
     if (
-      req.id.startsWith('req_exp_') &&
+      (req.id.startsWith('req_exp_') || req.id.startsWith('req_vague_')) &&
       (req.reviewState === 'human_verified' || req.reviewState === 'rejected')
     ) {
       overrides.push({
         itemId: req.id,
         reviewState: req.reviewState,
         status: req.status,
+        selectedSpanIndex: req.selectedSpanIndex,
       });
     }
   }
   return overrides;
+}
+
+function extractCapabilityOverridesFromState(
+  state: ProjectState
+): CapabilityReviewOverride[] {
+  const overrides: CapabilityReviewOverride[] = [];
+  for (const cap of state.capabilities) {
+    if (cap.reviewState === 'human_verified' || cap.reviewState === 'rejected') {
+      overrides.push({
+        capabilityId: cap.id,
+        actor: cap.actor,
+        reviewState: cap.reviewState,
+        selectedSpanIndex: cap.selectedSpanIndex,
+      });
+    }
+  }
+  return overrides;
+}
+
+function extractManualEditKinds(
+  state: ProjectState
+): Partial<Record<EditableBriefField, 'wording_edit' | 'unverified_fact'>> {
+  const kinds: Partial<
+    Record<EditableBriefField, 'wording_edit' | 'unverified_fact'>
+  > = {};
+  for (const [field, rec] of Object.entries(state.manualEditRecords ?? {})) {
+    if (rec) {
+      kinds[field as EditableBriefField] = rec.editKind;
+    }
+  }
+  return kinds;
 }
