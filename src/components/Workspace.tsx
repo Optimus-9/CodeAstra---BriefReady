@@ -5,7 +5,6 @@ import {
   TO_BE_CONFIRMED,
   buildVerifiedBaseBrief,
   getDecisionNode,
-  reconcileScopeLens,
   formatBriefForCopy,
   formatQuestionsForCopy,
   getSeparatedBriefLists,
@@ -29,7 +28,7 @@ import type {
 } from '../types/brief';
 import { getProviderDisclosureConfig } from '../utils/privacy';
 import { getMapRequestBodyBytes, MAX_REQUEST_BODY_BYTES, MAX_REQUEST_CODE_UNITS } from '../utils/mapRequest';
-import { applyScopeLensChange } from '../utils/scopeLensState';
+import { applyScopeLensChange, resolveScopeLensView } from '../utils/scopeLensState';
 
 // Integration gates: change only after the engine/API owners confirm fixes and acceptance tests pass.
 // These are not runtime switches: a demo must not misrepresent old engine output as final scope.
@@ -718,11 +717,10 @@ export function ScopeLens({
   onNext: () => void;
 }) {
   const [lastInvalidations, setLastInvalidations] = useState<InvalidatedScopeLensSelection[]>([]);
-  const [lastIncompatErrors, setLastIncompatErrors] = useState<string[]>([]);
 
-  let reconciliation: ReturnType<typeof reconcileScopeLens>;
+  let viewModel: ReturnType<typeof resolveScopeLensView>;
   try {
-    reconciliation = reconcileScopeLens(p, selections);
+    viewModel = resolveScopeLensView(p, selections);
   } catch {
     return (
       <>
@@ -741,7 +739,6 @@ export function ScopeLens({
             onClick={() => {
               setSelections({});
               setLastInvalidations([]);
-              setLastIncompatErrors([]);
             }}
           >
             Clear all simulations
@@ -754,8 +751,8 @@ export function ScopeLens({
     );
   }
 
-  const { diff, applicableDecisions, reconciledSelectionDetails, invalidatedSelections } =
-    reconciliation;
+  const { reconciliation, reconciledHypotheticalSelections, invalidatedSelections } = viewModel;
+  const { diff, applicableDecisions, reconciledSelectionDetails } = reconciliation;
   const activeHypotheticalCount = Object.values(reconciledSelectionDetails).filter(
     (d) => d.source === 'hypothetical_override' && d.selectedOptions.length > 0
   ).length;
@@ -767,15 +764,12 @@ export function ScopeLens({
 
   const displayedInvalidations =
     invalidatedSelections.length > 0 ? invalidatedSelections : lastInvalidations;
-  const displayedIncompatErrors =
-    diff.incompatibilityErrors.length > 0 ? diff.incompatibilityErrors : lastIncompatErrors;
 
   const optionEntries = applicableDecisions.filter((entry) => !!entry.decision.options?.length);
 
   function change(id: string, options: string[]) {
-    const result = applyScopeLensChange(p, selections, id, options);
-    setLastInvalidations(result.reconciliation.invalidatedSelections);
-    setLastIncompatErrors(result.reconciliation.diff.incompatibilityErrors);
+    const result = applyScopeLensChange(p, reconciledHypotheticalSelections, id, options);
+    setLastInvalidations(result.invalidatedSelections);
     setSelections(result.nextSelections);
   }
 
@@ -814,7 +808,6 @@ export function ScopeLens({
               onClick={() => {
                 setSelections({});
                 setLastInvalidations([]);
-                setLastIncompatErrors([]);
               }}
             >
               Clear all simulations
@@ -859,10 +852,10 @@ export function ScopeLens({
 
         <div className="stack">
           <Panel title="Potential additional work">
-            {displayedIncompatErrors.length > 0 ? (
+            {diff.incompatibilityErrors.length > 0 ? (
               <>
                 <Notice kind="error">Choose compatible options to continue.</Notice>
-                <List values={displayedIncompatErrors} empty="" />
+                <List values={diff.incompatibilityErrors} empty="" />
               </>
             ) : (
               <List

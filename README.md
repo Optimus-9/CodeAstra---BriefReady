@@ -1,30 +1,42 @@
 # BriefReady — See the Scope Before You Build
 
-> **Round 2 Hackathon MVP**  
-> Turn vague client requests into verified, actor-scoped deliverables, explicit exclusions, prioritized clarification questions, and non-mutating **ScopeLens** what-if simulations — with zero silent invention.
+> **CodeAstra Round 2 Submission** — **AI understands intent. Our deterministic engine reasons about scope. Humans approve.**
+
+BriefReady turns messy, ambiguous client project requests into evidence-backed deliverables checklists, explicit constraints & exclusions, prioritized clarification questions, and non-mutating **ScopeLens** what-if simulations — with zero silent invention.
 
 ---
 
-## Architecture Justification
+## Live Deployment & Judge Demo Link
 
-Freelance and agency discovery fails when an LLM quietly fills in missing requirements ("modern website" becomes 5 unrequested pages, "request appointments" becomes live calendar locking, and client assets look like developer deliverables).
-
-BriefReady separates **untrusted semantic extraction** from **deterministic scope reasoning**:
-
-1. **LLM / Manual Mapping Boundary (`SemanticMappingCandidate`):**  
-   A single structured proxy call (`/api/map-request`, or offline **Manual Mode** with zero AI calls) maps the raw request onto 8 curated capability modules, explicit items, vague phrases, and out-of-domain `unmappedCandidates`.
-2. **Exact Verbatim Quote Verification (`src/engine/quoteVerifier.ts`):**  
-   Every AI-extracted capability, item, and vague term must pass verbatim substring verification (`sourceText.slice(start, end) === quote`). LLM character offsets are never trusted; unverified quotes are downgraded/flagged as `unverified_quote` so they cannot enter confirmed scope.
-3. **Deterministic Local Graph Core (`src/engine/`):**  
-   Pure in-memory TypeScript (`<100ms`, zero React/DOM/network calls) handles actor-scoped exclusions (`No customer accounts` suppresses customer login while preserving staff/admin auth), conditional branching, cycle-safe dependency deduplication, reply conflict detection, question ranking, and draft brief generation.
-4. **Non-Mutating ScopeLens (`src/engine/scopeLens.ts`):**  
-   Simulates hypothetical architecture branches (`manual_approval`, `live_reservation`, `hybrid`, `other`, `undecided`) on a deep-cloned state without ever mutating confirmed requirements or the draft brief.
+- **Deployment / Demo URL:** *Pending final judge-verified deployment (awaiting ScopeLens UI fix, `ENGINE_RELEASE_VERIFIED` release sign-off, and coordinated Vercel deployment from the verified release candidate).*
 
 ---
 
-## 8-Module Capability Graph Overview
+## Core Thesis & Round 2 Improvements
 
-All reasoning runs over 8 curated modules defined in [`src/engine/registry.json`](src/engine/registry.json) plus 4 core baseline decisions (`target_deadline`, `primary_scope_boundaries`, `content_ownership`, `definition_of_done`):
+Freelance and agency discovery fails when an LLM quietly fills in missing decisions — turning *"modern website"* into five unrequested pages, *"request appointments"* into live calendar locking, or client-supplied assets into developer tasks.
+
+BriefReady separates **untrusted semantic extraction** from **deterministic scope reasoning**, adding three core Round 2 capabilities:
+
+1. **Context-Aware Deterministic Decision Graph ([`src/engine/registry.json`](src/engine/registry.json), [`src/engine/decisionValidator.ts`](src/engine/decisionValidator.ts), [`src/engine/graphEngine.ts`](src/engine/graphEngine.ts)):**
+   Reasons across **8 curated capability modules** (`display_catalog`, `capture`, `booking`, `orders`, `payments`, `access`, `admin`, `content`) plus **4 baseline project decisions**, handling actor-scoped exclusions (e.g., `No customer accounts` suppresses `customer_authentication` while keeping `staff_authentication` open), conditional parent-child branching, merge-group deduplication, and review-order-independent fixpoint activation.
+2. **Non-Mutating ScopeLens Simulation ([`src/engine/scopeLens.ts`](src/engine/scopeLens.ts)):**
+   Lets builders compare architectural branches (such as `manual_approval` vs. `live_reservation` vs. `hybrid`) over deep-cloned state. Uses `reconcileScopeLens` for order-independent validation against the final converged graph, pruning newly inactive descendants while preserving unrelated baseline choices and keeping confirmed project state untouched.
+3. **Adaptive Clarification Questions & Known Blockers ([`src/engine/questionRanker.ts`](src/engine/questionRanker.ts), [`src/engine/briefBuilder.ts`](src/engine/briefBuilder.ts)):**
+   Dynamically ranks follow-up questions as replies are recorded, detects contradictory replies as unresolved `ConflictFlag` items rather than silently overwriting facts, tracks unresolved critical dependencies via `KnownBlockersSummary`, and strictly isolates builder deliverables, explicit exclusions, and client dependencies.
+
+---
+
+## Architecture & Safety Invariants
+
+- **Immutable Original Request:** `originalRequest` is preserved verbatim and never overwritten by AI guesses, human edits, replies, or ScopeLens simulations.
+- **Verbatim Substring Verification ([`src/engine/quoteVerifier.ts`](src/engine/quoteVerifier.ts)):** Every AI-extracted capability, item, and vague term must pass exact substring matching (`sourceText.slice(start, end) === quote`). LLM character offsets are never trusted; unverified quotes are downgraded as `unverified_quote` and blocked from confirmed scope, while repeated matches require explicit span disambiguation (`ambiguous_evidence`).
+- **Human-Review Gate:** AI candidates (`ai_candidate`), rejected items, and unverified manual brief edits (`user_edited_unverified`) never enter confirmed deliverables checklist output. Unresolved brief fields render literally as **`"To be confirmed"`**, and export remains disabled while `ENGINE_RELEASE_VERIFIED === false` ([`src/components/Workspace.tsx`](src/components/Workspace.tsx)).
+- **Offline Manual Mode:** [`createManualMapping`](src/engine/graphEngine.ts) and local fixture presets ([`src/data/mockMappings.ts`](src/data/mockMappings.ts)) run the complete reasoning engine in-browser with zero network calls.
+- **Non-Mutating ScopeLens:** `reconcileScopeLens` and `simulateScopeLens` execute strictly on deep clones in memory with zero confirmed-state mutation and zero API calls.
+- **Server-Held Gemini Key:** `GEMINI_API_KEY` stays strictly server-side inside [`api/_lib/llmAdapter.ts`](api/_lib/llmAdapter.ts) behind Vercel serverless endpoint [`api/map-request.ts`](api/map-request.ts) and is never bundled into frontend code.
+
+### 8-Module Capability Graph Overview
 
 | Module ID | Scope Covered | Key Decisions / Branching |
 |---|---|---|
@@ -37,49 +49,69 @@ All reasoning runs over 8 curated modules defined in [`src/engine/registry.json`
 | `admin` | Staff roles, operational handling queues/dashboards | `admin_roles_permissions`, `admin_operational_handling` |
 | `content` | Client vs. builder copy/assets, hosting/domain, editing ownership | `content_copy_source`, `content_visual_assets`, `hosting_and_domain`, `ongoing_editing_ownership` |
 
-### Strict Output Separation
+---
 
-BriefReady never mixes obligations into a single list. Every verified item is routed into one of three distinct sections:
+## Tech Stack, APIs, Models & Libraries
 
-1. **Confirmed Deliverables Checklist** — Builder tasks only (`polarity: 'positive'`, `owner: 'builder'`).
-2. **Explicit Constraints & Exclusions** — Negative boundaries (e.g., `No customer accounts`).
-3. **Client Dependencies** — Client-owned inputs (e.g., `Client supplies logo`).
-
-Any unresolved field renders literally as **`"To be confirmed"`**, and readiness is reported strictly via **`KnownBlockersSummary`** (`Known blockers remain` vs. `No known critical blockers (human review still required)`) — never as a `"100% ready"` score.
+- **Frontend:** React (`^19.3.1`), TypeScript (`^5.7.3`), Vite (`^6.4.6`)
+- **Schema Validation:** Zod (`^3.24.2`, strict canonical schema in [`src/shared/mappingSchema.ts`](src/shared/mappingSchema.ts))
+- **Testing:** Vitest (`^3.0.9`)
+- **Serverless Proxy:** Vercel Web Standard function `POST /api/map-request` configured via [`vercel.json`](vercel.json)
+- **LLM Integration:** Google Gemini free-tier model **`gemini-3.1-flash-lite`** via [`api/_lib/llmAdapter.ts`](api/_lib/llmAdapter.ts) (structured JSON output, single call per consented analyze request)
 
 ---
 
-## API, Library & AI Disclosure
+## Local Setup & Verification Status
 
-- **Runtime & Build Libraries:** TypeScript, Zod (`zod` for schema validation), Vitest (`vitest` for unit/integration tests), React + Vite (frontend UI, owned separately), Vercel Serverless Functions (`/api/*`, owned separately).
-- **Live LLM Proxy (`/api/map-request`):**
-  - **Provider / Model:** Pending integration of Sushovan Baksi's serverless `/api/map-request` proxy (not yet connected in this core-engine workspace).
-  - **Prompt / Schema Contract:** Outputs strict `SemanticMappingCandidate` JSON validated via Zod (`src/types/brief.ts`).
-  - **Measured Latency, Cost & Accuracy:** Not yet measured — live latency, token cost, and extraction accuracy benchmarks will be recorded only after `/api/map-request` is integrated and tested against the live model endpoint.
-- **Offline / No-AI Fallback:** Manual Mode (`createManualMapping`) and pre-verified fixture presets (`src/data/mockMappings.ts`) execute the complete reasoning pipeline locally with zero external API calls.
+### Commands
+
+```bash
+npm ci              # Install exact dependencies from package-lock.json
+npm run typecheck   # TypeScript typecheck (tsc --noEmit)
+npm test            # Full Vitest suite (engine + API proxy + frontend helpers)
+npm run build       # Production Vite bundle (dist/)
+npm run dev         # Local Vite dev server (http://localhost:5173/)
+```
+
+### Verified Offline Results (on `release/round2-candidate`, `bcf9fee`)
+
+- **`npm ci`:** Exited `0`
+- **`npm run typecheck` (`tsc --noEmit`):** Exited `0` (0 errors)
+- **`npm test` (`vitest run`):** Exited `0` — **144 automated tests passed across 17 suites** (`tests/`, `api/_tests/`, and `src/**/*.test.ts`)
+- **`npm run build` (`vite build`):** Exited `0` (`dist/` bundle built cleanly)
+- **Live Latency / Token Cost / Held-Out Accuracy Benchmarks:** Not yet measured against a deployed live `/api/map-request` endpoint; unmeasured metrics are intentionally omitted.
+
+### Integrated Local Browser QA Status (`http://localhost:5173/`, Desktop `1440x900` & Mobile `390x844`)
+
+Executed via Chrome DevTools against the local Vite dev server in offline mode:
+
+- **Passed:** Offline Manual Mode (`Build a salon website...` with zero network calls, human review controls, open `booking_workflow` before reply), local client replies updating adaptive follow-up questions & Known Blockers, actual confirmed brief/deliverables/blockers remaining non-mutated during ScopeLens simulation, unreviewed items excluded from deliverables, `"To be confirmed"` fallback rendering, unverified inline edit warnings without resolving blockers, `ENGINE_RELEASE_VERIFIED === false` export gate enforcement, zero horizontal overflow across `1440x900` & `390x844`, visible keyboard `Tab` focus rings, and zero uncaught page errors.
+- **Open Defects / Blocked Items Held Behind `ENGINE_RELEASE_VERIFIED = false`:**
+  1. **ScopeLens Child-Invalidation UI Bug (Desktop & Mobile):** Switching `booking_workflow` from `live_reservation` (with `reservation_state` selected) back to `manual_approval` prunes `reservation_state` in state cleanly, but the `"Potential additional work"` panel displays a stale incompatibility alert until a view change or subsequent update re-renders it.
+  2. **Local Vite Live AI Fallback & Raw Export Text:** Live `/api/map-request` fallback testing stayed gated on local Vite while `VITE_BRIEFREADY_PROVIDER_DISCLOSURE` is unset, and copying/inspecting raw Markdown/Plain-text export output stays disabled while `ENGINE_RELEASE_VERIFIED === false`.
+  3. **Minor UI Polish:** Initial `GET /favicon.ico` 404 console error, disabled `Run Offline Demo` button retaining enabled-looking green styling when intake is empty, Review Audit sticky source card clipping the 3rd capability item inside its scroll fold at initial desktop scroll position, and duplicate button labels across cards without distinguishing `aria-label` attributes.
+
+---
+
+## Privacy, Free-Tier & AI Assistance Disclosures
+
+- **Privacy & Synthetic Input Only ([`src/utils/privacy.ts`](src/utils/privacy.ts)):** AI analysis sends requests to Google's Gemini free-tier API, where Google may process submitted requests and responses to improve services and via human reviewers. Only synthetic or appropriately redacted requests should be entered — never PII, confidential client data, or credentials.
+- **Explicit Opt-In Consent & Regional Eligibility:** The consent checkbox defaults to **unchecked** (`false`), stays disabled unless `VITE_BRIEFREADY_PROVIDER_DISCLOSURE` is configured by the deployment owner, and discloses free-tier eligibility (intended for eligible adults in supported regions including India, and not intended for users in the EEA, Switzerland, or the UK).
+- **Offline No-AI Path:** **Manual Mode** evaluates requests purely locally with zero network requests.
+- **AI Coding Assistance Disclosure:** Contributors used AI coding assistants as engineering aids for drafting, refactoring, test authoring, and interactive QA inspection; all contracts, deterministic engine rules, safety boundaries, and automated verification outputs were reviewed and verified directly by the team.
 
 ---
 
 ## Team Contributions
 
-- **Sneha Baidya** — React Frontend UI, ScopeLens Interactive Controls, Manual Mode Builder & Clipboard Workflows
-- **Sushovan Baksi** — Serverless LLM Mapping Proxy (`/api/map-request`), Zod Output Validation & Prompt Engineering
-- **Siddharth Nigam** — Frozen TypeScript Contracts (`src/types/brief.ts`), 8-Module Graph Registry (`registry.json`), Deterministic Reasoning Engine (`src/engine/`), Verification Fixtures, Vitest Suite & Vercel Release Config
-
----
-
-## Verification Commands
-
-```bash
-npm run typecheck   # Runs tsc --noEmit
-npm test            # Runs Vitest unit & integration suite
-```
+- **Siddharth Nigam** — Deterministic reasoning engine ([`src/engine/`](src/engine/)), canonical 8-module capability & decision registry ([`src/engine/registry.json`](src/engine/registry.json)), frozen engine types ([`src/types/brief.ts`](src/types/brief.ts)), non-mutating ScopeLens & `reconcileScopeLens` API, Vitest regression suite, and release-candidate QA verification.
+- **Sushovan Baksi** — Serverless AI mapping proxy ([`api/map-request.ts`](api/map-request.ts)), strict canonical Zod schema ([`src/shared/mappingSchema.ts`](src/shared/mappingSchema.ts)), `gemini-3.1-flash-lite` adapter ([`api/_lib/llmAdapter.ts`](api/_lib/llmAdapter.ts)), request/privacy/rate/error safeguards, and live provider harness/deployment configuration.
+- **Sneha Baidya** — React workspace UI ([`src/App.tsx`](src/App.tsx), [`src/components/Workspace.tsx`](src/components/Workspace.tsx)), privacy & consent disclosure flow, interactive human-review cards, ScopeLens controls integration, Manual Mode builder, and copy/export safety gating.
 
 ---
 
 ## Known Limitations
 
-- **Session-Local State:** No database or user authentication; state lives in browser session memory and exports via plain text / Markdown copy.
-- **Curated 8-Module Boundary:** Specialized domain workflows outside the 8 MVP modules (e.g., drone telemetry or HIPAA storage) are surfaced strictly as review-only `unmappedCandidates` and never auto-converted into builder checklist items.
-- **Deterministic Conflict Detection:** Reply contradiction detection checks structured `decisionId` / `capabilityId` conflicts, actor-scoped exclusions, and deterministic linguistic patterns; nuanced prose contradictions outside those patterns require human review in the UI.
-- **Blocker Status Is Not Completeness Proof:** `"No known critical blockers (human review still required)"` confirms no open `Blocker` decisions or unresolved conflicts remain in the active graph — human sign-off is always required.
+- **Session-Local Persistence Only:** BriefReady uses in-memory session state with no database or user accounts.
+- **Curated 8-Module Scope:** Domain requests outside the 8 MVP modules stay surfaced strictly as review-only `unmappedCandidates` and never become builder deliverables automatically.
+- **Blocker Status Is Not Sign-Off Proof:** `"No known critical blockers (human review still required)"` indicates zero open `Blocker` decisions or unresolved conflicts in the active graph — human sign-off and client confirmation are always mandatory.

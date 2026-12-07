@@ -8,7 +8,11 @@ import {
   reviewCapability,
   reviewRequirementItem,
 } from '../engine';
-import { applyScopeLensChange, extractHypotheticalSelections } from './scopeLensState';
+import {
+  applyScopeLensChange,
+  extractHypotheticalSelections,
+  resolveScopeLensView,
+} from './scopeLensState';
 
 describe('ScopeLens native engine reconciliation (reconcileScopeLens)', () => {
   const buildSalonState = () =>
@@ -69,9 +73,10 @@ describe('ScopeLens native engine reconciliation (reconcileScopeLens)', () => {
       booking_workflow: ['manual_approval'],
       booking_deposit: ['optional_deposit'],
     });
-    expect(step4.reconciliation.invalidatedSelections).toHaveLength(1);
-    expect(step4.reconciliation.invalidatedSelections[0].decisionId).toBe('booking_conflict_handling');
-    expect(step4.reconciliation.invalidatedSelections[0].reason.length).toBeGreaterThan(10);
+    expect(step4.invalidatedSelections).toHaveLength(1);
+    expect(step4.invalidatedSelections[0].decisionId).toBe('booking_conflict_handling');
+    expect(step4.invalidatedSelections[0].reason.length).toBeGreaterThan(10);
+    expect(step4.reconciliation.diff.incompatibilityErrors).toEqual([]);
     expect(
       step4.reconciliation.applicableDecisions.map((e) => e.decision.id)
     ).toContain('staff_approval');
@@ -79,6 +84,74 @@ describe('ScopeLens native engine reconciliation (reconcileScopeLens)', () => {
     // Clear booking_deposit override cleanly
     const step5 = applyScopeLensChange(actualState, step4.nextSelections, 'booking_deposit', []);
     expect(step5.nextSelections).toEqual({ booking_workflow: ['manual_approval'] });
+
+    expect(actualState).toEqual(snapshot);
+  });
+
+  it('clears reservation_state on live_reservation -> manual_approval switch, preserves unrelated valid selections, and exposes manual_approval potential work with zero stale error', () => {
+    let actualState = buildSalonState();
+    actualState = reviewCapability(actualState, 'display_catalog', 'customer', 'human_verified');
+    actualState = reviewCapability(actualState, 'booking', 'customer', 'human_verified');
+    actualState = reviewCapability(actualState, 'access', 'customer', 'human_verified');
+    for (const req of actualState.requirements.filter((r) => r.id.startsWith('req_exp_'))) {
+      actualState = reviewRequirementItem(actualState, req.id, 'human_verified');
+    }
+    const snapshot = deepClone(actualState);
+
+    const step1 = applyScopeLensChange(actualState, {}, 'booking_workflow', ['live_reservation']);
+    const step2 = applyScopeLensChange(
+      actualState,
+      step1.nextSelections,
+      'reservation_state',
+      ['managed_db']
+    );
+    const step3 = applyScopeLensChange(
+      actualState,
+      step2.nextSelections,
+      'booking_deposit',
+      ['no_deposit']
+    );
+    expect(step3.nextSelections).toEqual({
+      booking_workflow: ['live_reservation'],
+      reservation_state: ['managed_db'],
+      booking_deposit: ['no_deposit'],
+    });
+
+    // Switch booking_workflow from live_reservation to manual_approval
+    const switched = applyScopeLensChange(
+      actualState,
+      step3.nextSelections,
+      'booking_workflow',
+      ['manual_approval']
+    );
+
+    expect(switched.nextSelections).toEqual({
+      booking_workflow: ['manual_approval'],
+      booking_deposit: ['no_deposit'],
+    });
+    expect(switched.nextSelections.reservation_state).toBeUndefined();
+    expect(switched.invalidatedSelections.map((i) => i.decisionId)).toEqual(['reservation_state']);
+    expect(switched.reconciliation.diff.incompatibilityErrors).toEqual([]);
+    expect(switched.reconciliation.diff.addedPotentialWork).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('Appointment request submission form'),
+        expect.stringContaining('Staff request notification'),
+      ])
+    );
+
+    // Resolving view model directly also yields clean reconciled work with no blocking error
+    const viewModel = resolveScopeLensView(actualState, {
+      booking_workflow: ['manual_approval'],
+      reservation_state: ['managed_db'],
+      booking_deposit: ['no_deposit'],
+    });
+    expect(viewModel.reconciledHypotheticalSelections).toEqual({
+      booking_workflow: ['manual_approval'],
+      booking_deposit: ['no_deposit'],
+    });
+    expect(viewModel.invalidatedSelections.map((i) => i.decisionId)).toEqual(['reservation_state']);
+    expect(viewModel.reconciliation.diff.incompatibilityErrors).toEqual([]);
+    expect(viewModel.reconciliation.diff.addedPotentialWork.length).toBeGreaterThan(0);
 
     expect(actualState).toEqual(snapshot);
   });
