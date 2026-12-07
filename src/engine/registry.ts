@@ -1,10 +1,28 @@
 import registryJson from './registry.json';
 import type {
+  ActorType,
   CapabilityId,
   CapabilityModule,
   CapabilityRegistry,
   DecisionNode,
+  OwnerRole,
+  QuestionPriority,
 } from '../types/brief';
+
+const VALID_ACTORS = new Set<ActorType>([
+  'customer',
+  'staff',
+  'admin',
+  'client',
+  'builder',
+  'general',
+]);
+const VALID_OWNERS = new Set<OwnerRole>(['builder', 'client', 'shared']);
+const VALID_PRIORITIES = new Set<QuestionPriority>([
+  'Blocker',
+  'Important',
+  'Clarification',
+]);
 
 /** Typed reference to the curated 8-module capability and decision graph. */
 export const REGISTRY: CapabilityRegistry = registryJson as CapabilityRegistry;
@@ -110,6 +128,11 @@ export function validateRegistryIntegrity(
   }
 
   for (const cap of registry.capabilities) {
+    if (!VALID_ACTORS.has(cap.defaultActor)) {
+      errors.push(
+        `Capability '${cap.id}' has invalid defaultActor '${String(cap.defaultActor)}'.`
+      );
+    }
     for (const decId of cap.entryDecisionIds) {
       if (!decMap.has(decId)) {
         errors.push(`Capability '${cap.id}' references unknown entry decision '${decId}'.`);
@@ -120,6 +143,21 @@ export function validateRegistryIntegrity(
   const edges = new Map<string, string[]>();
   for (const dec of registry.decisions) {
     const out: string[] = [];
+    if (!VALID_ACTORS.has(dec.actor)) {
+      errors.push(
+        `Decision '${dec.id}' has invalid actor '${String(dec.actor)}'.`
+      );
+    }
+    if (!VALID_OWNERS.has(dec.owner)) {
+      errors.push(
+        `Decision '${dec.id}' has invalid owner '${String(dec.owner)}'.`
+      );
+    }
+    if (!VALID_PRIORITIES.has(dec.priority)) {
+      errors.push(
+        `Decision '${dec.id}' has invalid priority '${String(dec.priority)}'.`
+      );
+    }
     if (dec.capabilityId && !capIds.has(dec.capabilityId)) {
       errors.push(`Decision '${dec.id}' references unknown capability '${dec.capabilityId}'.`);
     }

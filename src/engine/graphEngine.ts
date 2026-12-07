@@ -26,6 +26,7 @@ import {
   hasNonMandatoryAuthPolicy,
   isCapabilityActorExcluded,
   resolveActiveDecisionGraph,
+  validateDecisionRegistrySyntax,
   validateDecisionSelection,
 } from './decisionValidator';
 import {
@@ -37,6 +38,7 @@ import {
   getCapabilityModule,
   getDecisionNode,
   isValidCapabilityId,
+  REGISTRY,
 } from './registry';
 
 export {
@@ -500,6 +502,10 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
     if (override.status) {
       target.status = override.status;
     }
+    if (!target.decisionId && target.status === 'Confirmed') {
+      target.applicability =
+        target.polarity === 'negative_constraint' ? 'excluded' : 'applicable';
+    }
 
     // Approving a verified exclusion item also verifies its linked capability exclusion
     if (target.polarity === 'negative_constraint' && target.capabilityId) {
@@ -598,49 +604,88 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
     }
   }
 
-  // 4. Validate and apply accepted initial explicit decisions (P0-3) via shared validator
+  // 4. Validate and apply accepted initial explicit decisions (E1 / P0-3) via shared validator
   const selectedOptionsByDecision = new Map<string, string[]>();
 
-  // First flag invalid decision/option bindings even on unreviewed items so invalid mappings cannot pass silently
+  // 4a. Reject ONLY permanently invalid static registry bindings; retain valid temporarily inactive metadata
   for (const item of requirements) {
     if (!item.decisionId && !item.selectedOptions?.length) continue;
-    if (!item.decisionId) continue;
-
-    const decision = getDecisionNode(item.decisionId);
-    if (!decision) {
-      item.status = 'Unclear';
-      item.reason = `Invalid decisionId '${item.decisionId}' not in registry. ${item.reason}`;
-      item.decisionId = undefined;
+    if (!item.decisionId) {
       item.selectedOptions = undefined;
       continue;
     }
 
-    if (item.selectedOptions?.length) {
-      const validIds = new Set((decision.options ?? []).map((o) => o.id));
-      const hasUnknownOpt = item.selectedOptions.some((o) => !validIds.has(o));
-      const unique = Array.from(new Set(item.selectedOptions));
-      const hasPairConflict = (decision.incompatiblePairs ?? []).some(
-        ([a, b]) => unique.includes(a) && unique.includes(b)
-      );
-      const violatesSingleSelect = !decision.allowMultiple && unique.length > 1;
-      if (hasUnknownOpt || hasPairConflict || violatesSingleSelect) {
-        item.status = 'Unclear';
-        item.reason = `Invalid option selection for '${item.decisionId}'. ${item.reason}`;
-        item.decisionId = undefined;
-        item.selectedOptions = undefined;
-      }
+    const syntax = validateDecisionRegistrySyntax(
+      item.decisionId,
+      item.selectedOptions
+    );
+    if (!syntax.valid) {
+      item.status = 'Unclear';
+      item.applicability = 'conditional';
+      item.reason = `${syntax.errors.join(' ')} ${item.reason}`;
+      item.decisionId = undefined;
+      item.selectedOptions = undefined;
     }
   }
 
-  // Two-pass topological activation for human-verified explicit initial items
-  for (let pass = 0; pass < 2; pass++) {
+  // 4b. Keep positive items tied to inactive, excluded, or unconfirmed uncertain capabilities pending
+  for (const item of requirements) {
+    if (item.reviewState !== 'human_verified' || item.status !== 'Confirmed') {
+      continue;
+    }
+    if (item.polarity !== 'positive' || !item.capabilityId) continue;
+    const matchingCap = capabilities.find(
+      (c) =>
+        c.id === item.capabilityId &&
+        (c.actor === item.actor || c.actor === 'general' || item.owner === 'shared')
+    );
+    if (!matchingCap) continue;
+    const capBlocked =
+      matchingCap.applicability === 'inactive' ||
+      matchingCap.applicability === 'excluded' ||
+      (matchingCap.applicability === 'conditional' &&
+        (matchingCap.confidence === 'uncertain' ||
+          matchingCap.proposedApplicability === 'excluded'));
+    if (capBlocked) {
+      item.applicability = 'conditional';
+    }
+  }
+
+  // 4c. Mark decision-bound items temporarily conditional before fixpoint activation (prevents inactive child leak)
+  for (const item of requirements) {
+    if (
+      item.decisionId &&
+      item.reviewState === 'human_verified' &&
+      item.status === 'Confirmed'
+    ) {
+      item.applicability = 'conditional';
+    }
+  }
+
+  // 4d. Fixpoint topological activation: parent-first, child-first, and capability-later converge identically
+  const activatedDecisionItemIds = new Set<string>();
+  let progressed = true;
+  let iterations = 0;
+  const maxIterations = REGISTRY.decisions.length + 2;
+
+  while (progressed && iterations < maxIterations) {
+    progressed = false;
+    iterations++;
     const activeIds = new Set(
       resolveActiveDecisionGraph(capabilities, selectedOptionsByDecision).map(
         (d) => d.id
       )
     );
+
     for (const item of requirements) {
-      if (!isItemConfirmedInScope(item) || !item.decisionId) continue;
+      if (activatedDecisionItemIds.has(item.id)) continue;
+      if (!item.decisionId) continue;
+      if (item.reviewState !== 'human_verified' || item.status !== 'Confirmed') {
+        continue;
+      }
+      if (item.supersededBy || item.hasAmbiguousEvidence) continue;
+      if (item.evidenceStatus !== 'verified_source') continue;
+
       const validation = validateDecisionSelection({
         decisionId: item.decisionId,
         selectedOptions: item.selectedOptions,
@@ -652,20 +697,19 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
       });
 
       if (!validation.valid) {
-        if (pass === 1) {
-          item.status = 'Unclear';
-          item.reason = `${validation.errors.join(' ')} ${item.reason}`;
-          item.decisionId = undefined;
-          item.selectedOptions = undefined;
-        }
         continue;
       }
+
+      item.applicability =
+        item.polarity === 'negative_constraint' ? 'excluded' : 'applicable';
+      activatedDecisionItemIds.add(item.id);
 
       if (validation.resolved && validation.concreteOptions.length > 0) {
         selectedOptionsByDecision.set(
           item.decisionId,
           validation.concreteOptions
         );
+        progressed = true;
         const dec = getDecisionNode(item.decisionId);
         if (dec?.mergeGroup) {
           for (const req of requirements) {

@@ -21,6 +21,93 @@ export interface DecisionValidationResult {
   errors: string[];
 }
 
+/** Result of static registry-only syntax validation (independent of dynamic graph state). */
+export interface DecisionRegistrySyntaxResult {
+  valid: boolean;
+  decision?: DecisionNode;
+  concreteOptions: string[];
+  openEndedOptions: string[];
+  errors: string[];
+}
+
+/**
+ * Validates static registry syntax for a decision binding (`decisionId` exists,
+ * `selectedOptions` belong to that decision, `allowMultiple` and `incompatiblePairs`
+ * are satisfied). Independent of dynamic capability/parent activation state so valid
+ * temporarily inactive bindings can be retained without premature destruction.
+ */
+export function validateDecisionRegistrySyntax(
+  decisionId: string,
+  selectedOptions?: string[]
+): DecisionRegistrySyntaxResult {
+  const decision = getDecisionNode(decisionId);
+  if (!decision) {
+    return {
+      valid: false,
+      concreteOptions: [],
+      openEndedOptions: [],
+      errors: [`Unknown decision '${decisionId}' is not in the canonical registry.`],
+    };
+  }
+
+  const errors: string[] = [];
+  const uniqueOpts = Array.from(new Set(selectedOptions ?? []));
+  const validOptionMap = new Map(
+    (decision.options ?? []).map((opt) => [opt.id, opt])
+  );
+
+  for (const optId of uniqueOpts) {
+    if (!validOptionMap.has(optId)) {
+      errors.push(`Unknown option '${optId}' for decision '${decisionId}'.`);
+    }
+  }
+
+  const pairErrors = new Set<string>();
+  for (const [a, b] of decision.incompatiblePairs ?? []) {
+    if (uniqueOpts.includes(a) && uniqueOpts.includes(b)) {
+      const msg = `Incompatible options selected on '${decisionId}': '${a}' cannot be combined with '${b}'.`;
+      pairErrors.add(msg);
+      errors.push(msg);
+    }
+  }
+
+  if (!decision.allowMultiple && uniqueOpts.length > 1 && pairErrors.size === 0) {
+    errors.push(
+      `Decision '${decisionId}' accepts a single option; cannot combine ${uniqueOpts.join(', ')}.`
+    );
+  }
+
+  const concreteOptions: string[] = [];
+  const openEndedOptions: string[] = [];
+  for (const optId of uniqueOpts) {
+    const opt = validOptionMap.get(optId);
+    if (!opt) continue;
+    if (opt.isOpenEnded) {
+      openEndedOptions.push(optId);
+    } else {
+      concreteOptions.push(optId);
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      valid: false,
+      decision,
+      concreteOptions: [],
+      openEndedOptions: [],
+      errors: Array.from(new Set(errors)),
+    };
+  }
+
+  return {
+    valid: true,
+    decision,
+    concreteOptions,
+    openEndedOptions,
+    errors: [],
+  };
+}
+
 /** Inputs required for validating a single decision selection. */
 export interface ValidateDecisionSelectionParams {
   decisionId: string;
@@ -389,84 +476,43 @@ export function validateDecisionSelection(
     activeDecisionIds,
   } = params;
 
-  const errors: string[] = [];
-  const decision = getDecisionNode(decisionId);
+  const syntax = validateDecisionRegistrySyntax(decisionId, selectedOptions);
+  const decision = syntax.decision;
   if (!decision) {
     return {
       valid: false,
       resolved: false,
       concreteOptions: [],
       openEndedOptions: [],
-      errors: [`Unknown decision '${decisionId}' is not in the canonical registry.`],
+      errors: syntax.errors,
     };
   }
+
+  const errors = [...syntax.errors];
+  const uniqueOpts = Array.from(new Set(selectedOptions ?? []));
 
   // Enforce actor-scoped exclusions
   if (
     decision.suppressedWhenActorExcluded &&
     isCapabilityActorExcluded(capabilities, decision.capabilityId, decision.actor)
   ) {
-    return {
-      valid: false,
-      resolved: false,
-      concreteOptions: [],
-      openEndedOptions: [],
-      errors: [
-        `Decision '${decisionId}' is excluded for actor '${decision.actor}'.`,
-      ],
-    };
-  }
-
-  // Enforce applicability and satisfied parent dependencies
-  const activeIds =
-    activeDecisionIds ??
-    new Set(
-      resolveActiveDecisionGraph(capabilities, selectedOptionsByDecision).map(
-        (d) => d.id
-      )
+    errors.push(
+      `Decision '${decisionId}' is excluded for actor '${decision.actor}'.`
     );
-  if (!activeIds.has(decisionId)) {
-    return {
-      valid: false,
-      resolved: false,
-      concreteOptions: [],
-      openEndedOptions: [],
-      errors: [
-        `Decision '${decisionId}' is currently inactive or missing satisfied parent dependencies.`,
-      ],
-    };
-  }
-
-  const uniqueOpts = Array.from(new Set(selectedOptions ?? []));
-  const validOptionMap = new Map(
-    (decision.options ?? []).map((opt) => [opt.id, opt])
-  );
-
-  for (const optId of uniqueOpts) {
-    if (!validOptionMap.has(optId)) {
+  } else {
+    // Enforce applicability and satisfied parent dependencies
+    const activeIds =
+      activeDecisionIds ??
+      new Set(
+        resolveActiveDecisionGraph(capabilities, selectedOptionsByDecision).map(
+          (d) => d.id
+        )
+      );
+    if (!activeIds.has(decisionId)) {
       errors.push(
-        `Unknown option '${optId}' for decision '${decisionId}'.`
+        `Decision '${decisionId}' is currently inactive or missing satisfied parent dependencies.`
       );
     }
-  }
-
-  const pairErrors = new Set<string>();
-  for (const [a, b] of decision.incompatiblePairs ?? []) {
-    if (uniqueOpts.includes(a) && uniqueOpts.includes(b)) {
-      const msg = `Incompatible options selected on '${decisionId}': '${a}' cannot be combined with '${b}'.`;
-      pairErrors.add(msg);
-      errors.push(msg);
-    }
-  }
-
-  if (
-    !decision.allowMultiple &&
-    uniqueOpts.length > 1 &&
-    pairErrors.size === 0
-  ) {
-    errors.push(
-      `Decision '${decisionId}' accepts a single option; cannot combine ${uniqueOpts.join(', ')}.`
-    );
   }
 
   // P1-1: non-mandatory auth prohibits required_account while permitting guest_only/optional_account
@@ -480,19 +526,6 @@ export function validateDecisionSelection(
     );
   }
 
-  const concreteOptions: string[] = [];
-  const openEndedOptions: string[] = [];
-
-  for (const optId of uniqueOpts) {
-    const opt = validOptionMap.get(optId);
-    if (!opt) continue;
-    if (opt.isOpenEnded) {
-      openEndedOptions.push(optId);
-    } else {
-      concreteOptions.push(optId);
-    }
-  }
-
   if (errors.length > 0) {
     return {
       valid: false,
@@ -502,6 +535,8 @@ export function validateDecisionSelection(
       errors: Array.from(new Set(errors)),
     };
   }
+
+  const { concreteOptions, openEndedOptions } = syntax;
 
   // Open-ended options (`other` / `undecided`) do NOT auto-resolve
   if (openEndedOptions.length > 0 && concreteOptions.length === 0) {

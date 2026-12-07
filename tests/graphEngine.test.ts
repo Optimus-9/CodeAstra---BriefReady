@@ -7,6 +7,7 @@ import {
   evaluateProjectState,
   getCapabilityApplicability,
   recordClientReply,
+  REGISTRY,
   resolveActiveDecisionGraph,
   resolveConflict,
   reviewCapability,
@@ -17,11 +18,31 @@ import {
 import type { CapabilityState, SemanticMappingCandidate } from '../src/types/brief';
 
 describe('registry & graphEngine', () => {
-  it('validates that the 8-module registry has zero cycles and valid references', () => {
+  it('validates that the 8-module registry has zero cycles, valid references, and valid actor/owner enums', () => {
     const validation = validateRegistryIntegrity();
     expect(validation.errors).toEqual([]);
     expect(validation.valid).toBe(true);
     expect(CAPABILITY_IDS).toHaveLength(8);
+
+    const validActors = new Set([
+      'customer',
+      'staff',
+      'admin',
+      'client',
+      'builder',
+      'general',
+    ]);
+    const validOwners = new Set(['builder', 'client', 'shared']);
+    for (const cap of REGISTRY.capabilities) {
+      expect(validActors.has(cap.defaultActor)).toBe(true);
+    }
+    for (const dec of REGISTRY.decisions) {
+      expect(validActors.has(dec.actor)).toBe(true);
+      expect(validOwners.has(dec.owner)).toBe(true);
+    }
+    const dod = REGISTRY.decisions.find((d) => d.id === 'definition_of_done');
+    expect(dod?.actor).toBe('general');
+    expect(dod?.owner).toBe('shared');
   });
 
   it('handles official baseline "Build a modern website quickly." with zero silent invention', () => {

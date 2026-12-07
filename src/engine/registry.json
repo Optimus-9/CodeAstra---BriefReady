@@ -189,7 +189,7 @@
     {
       "id": "definition_of_done",
       "isBaseline": true,
-      "actor": "shared",
+      "actor": "general",
       "owner": "shared",
       "priority": "Important",
       "field": "definition_of_done",
