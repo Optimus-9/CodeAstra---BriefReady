@@ -7,7 +7,7 @@
  */
 
 export const APPROVED_GEMINI_MODEL = 'gemini-3.1-flash-lite' as const;
-export const DEFAULT_GEMINI_TIMEOUT_MS = 15_000;
+export const DEFAULT_GEMINI_TIMEOUT_MS = 22_000;
 export const DEFAULT_GEMINI_MAX_OUTPUT_TOKENS = 4096;
 
 const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
