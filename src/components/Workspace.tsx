@@ -5,7 +5,7 @@ import {
   TO_BE_CONFIRMED,
   buildVerifiedBaseBrief,
   getDecisionNode,
-  simulateScopeLens,
+  reconcileScopeLens,
   formatBriefForCopy,
   formatQuestionsForCopy,
   getSeparatedBriefLists,
@@ -17,6 +17,7 @@ import type {
   DecisionNode,
   EvidenceSpan,
   EditableBriefField,
+  InvalidatedScopeLensSelection,
   ManualExplicitItemInput,
   OwnerRole,
   Polarity,
@@ -28,7 +29,7 @@ import type {
 } from '../types/brief';
 import { getProviderDisclosureConfig } from '../utils/privacy';
 import { getMapRequestBodyBytes, MAX_REQUEST_BODY_BYTES, MAX_REQUEST_CODE_UNITS } from '../utils/mapRequest';
-import { getDecisionIncompatibilityErrors, reconcileScopeLensState } from '../utils/scopeLensState';
+import { applyScopeLensChange } from '../utils/scopeLensState';
 
 // Integration gates: change only after the engine/API owners confirm fixes and acceptance tests pass.
 // These are not runtime switches: a demo must not misrepresent old engine output as final scope.
@@ -357,7 +358,7 @@ export function Review({
       />
       {!ENGINE_RELEASE_VERIFIED && (
         <Notice kind="warning">
-          <strong>Release verification pending.</strong> Native capability and requirement review is active. Final export remains gated until Siddharth&apos;s final ScopeLens reconciliation API and integrated team acceptance complete.
+          <strong>Release verification pending.</strong> Native capability and requirement review is active. Final export remains gated until integrated browser/live QA and coordinated team acceptance complete.
         </Notice>
       )}
       <div className="split review-grid">
@@ -658,11 +659,15 @@ function Options({
   values,
   onChange,
   openEndedNotice,
+  allowClear = true,
+  clearLabel = 'Clear selection',
 }: {
   node: DecisionNode;
   values: string[];
   onChange: (v: string[]) => void;
   openEndedNotice?: string;
+  allowClear?: boolean;
+  clearLabel?: string;
 }) {
   const options = node.options ?? [];
   return (
@@ -692,9 +697,9 @@ function Options({
       ))}
       {!options.length && <p className="muted">No structured options; use a recorded text reply.</p>}
       {openEndedNotice && <p className="small warning-text">{openEndedNotice}</p>}
-      {values.length > 0 && (
+      {allowClear && values.length > 0 && (
         <button type="button" className="link-button" onClick={() => onChange([])}>
-          Clear selection
+          {clearLabel}
         </button>
       )}
     </fieldset>
@@ -712,13 +717,12 @@ export function ScopeLens({
   setSelections: (s: ScopeLensSelection) => void;
   onNext: () => void;
 }) {
-  const [invalidationNotice, setInvalidationNotice] = useState<string[]>([]);
-  const reconciled = reconcileScopeLensState(p, selections);
-  const activeSelections = reconciled.selections;
+  const [lastInvalidations, setLastInvalidations] = useState<InvalidatedScopeLensSelection[]>([]);
+  const [lastIncompatErrors, setLastIncompatErrors] = useState<string[]>([]);
 
-  let diff: ReturnType<typeof simulateScopeLens>;
+  let reconciliation: ReturnType<typeof reconcileScopeLens>;
   try {
-    diff = simulateScopeLens(p, activeSelections);
+    reconciliation = reconcileScopeLens(p, selections);
   } catch {
     return (
       <>
@@ -736,7 +740,8 @@ export function ScopeLens({
             className="button"
             onClick={() => {
               setSelections({});
-              setInvalidationNotice([]);
+              setLastInvalidations([]);
+              setLastIncompatErrors([]);
             }}
           >
             Clear all simulations
@@ -749,31 +754,29 @@ export function ScopeLens({
     );
   }
 
-  const selectionCount = Object.values(activeSelections).filter((v) => v.length > 0).length;
+  const { diff, applicableDecisions, reconciledSelectionDetails, invalidatedSelections } =
+    reconciliation;
+  const activeHypotheticalCount = Object.values(reconciledSelectionDetails).filter(
+    (d) => d.source === 'hypothetical_override' && d.selectedOptions.length > 0
+  ).length;
   const unexpectedBaselineDiff =
-    selectionCount === 0 &&
+    activeHypotheticalCount === 0 &&
     (diff.addedPotentialWork.length > 0 ||
       diff.addedQuestions.length > 0 ||
       diff.suppressedQuestionIds.length > 0);
 
-  const extraFromQuestions = diff.addedQuestions
-    .flatMap((q) => (q.decisionId ? [getDecisionNode(q.decisionId)] : []))
-    .filter(
-      (d): d is DecisionNode =>
-        !!d && !!d.options?.length && !reconciled.applicableDecisions.some((n) => n.id === d.id)
-    );
-  const choices = [
-    ...reconciled.applicableDecisions,
-    ...extraFromQuestions.filter((d, i, a) => a.findIndex((x) => x.id === d.id) === i),
-  ];
+  const displayedInvalidations =
+    invalidatedSelections.length > 0 ? invalidatedSelections : lastInvalidations;
+  const displayedIncompatErrors =
+    diff.incompatibilityErrors.length > 0 ? diff.incompatibilityErrors : lastIncompatErrors;
+
+  const optionEntries = applicableDecisions.filter((entry) => !!entry.decision.options?.length);
 
   function change(id: string, options: string[]) {
-    const rawNext: ScopeLensSelection = { ...activeSelections };
-    if (options.length) rawNext[id] = options;
-    else delete rawNext[id];
-    const nextReconciled = reconcileScopeLensState(p, rawNext);
-    setInvalidationNotice(nextReconciled.clearedReasons);
-    setSelections(nextReconciled.selections);
+    const result = applyScopeLensChange(p, selections, id, options);
+    setLastInvalidations(result.reconciliation.invalidatedSelections);
+    setLastIncompatErrors(result.reconciliation.diff.incompatibilityErrors);
+    setSelections(result.nextSelections);
   }
 
   return (
@@ -784,10 +787,16 @@ export function ScopeLens({
         subtitle="Compare how different decisions might change the work. Nothing here records a client decision."
       />
       <Notice kind="warning">{diff.bannerText}</Notice>
-      {invalidationNotice.length > 0 && (
+      {displayedInvalidations.length > 0 && (
         <Notice>
-          <strong>Invalidated child selections cleared:</strong>
-          <List values={invalidationNotice} />
+          <strong>Invalidated or incompatible selections cleared:</strong>
+          <ul className="clean-list">
+            {displayedInvalidations.map((inv, idx) => (
+              <li key={`${inv.decisionId}-${idx}`}>
+                <code>{inv.decisionId}</code> ({inv.attemptedOptions.join(', ')}): {inv.reason}
+              </li>
+            ))}
+          </ul>
         </Notice>
       )}
       {unexpectedBaselineDiff && (
@@ -795,60 +804,71 @@ export function ScopeLens({
           The engine reports changes with no hypothetical choices selected. These diagnostic results require engine-owner verification; do not interpret them as a scenario outcome.
         </Notice>
       )}
-      {!ENGINE_RELEASE_VERIFIED && (
-        <p className="small warning-text">
-          ScopeLens awaits Siddharth&apos;s final engine-owned `ScopeLensDiff` applicability &amp; reconciliation API; current controls derive applicability via `isItemConfirmedInScope` + `resolveActiveDecisionGraph`.
-        </p>
-      )}
       <div className="split">
         <Panel title="Hypothetical choices">
           <div className="toolbar">
             <button
               type="button"
               className="button"
-              disabled={selectionCount === 0}
+              disabled={activeHypotheticalCount === 0 && displayedInvalidations.length === 0}
               onClick={() => {
                 setSelections({});
-                setInvalidationNotice([]);
+                setLastInvalidations([]);
+                setLastIncompatErrors([]);
               }}
             >
               Clear all simulations
             </button>
             <span role="status" className="small muted">
-              {selectionCount} decision{selectionCount === 1 ? '' : 's'} selected
+              {activeHypotheticalCount} hypothetical override
+              {activeHypotheticalCount === 1 ? '' : 's'} active
             </span>
           </div>
-          {choices.map((n) => {
-            const currentValues = activeSelections[n.id] ?? [];
-            const nodeIncompat = getDecisionIncompatibilityErrors(n, currentValues);
+          {optionEntries.map((entry) => {
+            const n = entry.decision;
+            const detail = reconciledSelectionDetails[n.id];
+            const isHypothetical = detail?.source === 'hypothetical_override';
+            const isBaseline = detail?.source === 'actual_baseline';
             return (
               <article className="requirement" key={n.id}>
                 <div className="item-heading">
                   <h3>{n.question}</h3>
-                  {currentValues.length > 0 && <span className="tag pending">Simulated</span>}
+                  {isHypothetical && <span className="tag pending">Simulated override</span>}
+                  {isBaseline && <span className="tag confirmed">Actual baseline</span>}
                 </div>
                 <p className="muted">{n.reason}</p>
-                {nodeIncompat.map((errMsg, idx) => (
-                  <p key={idx} className="warning-text">
-                    {errMsg}
+                {isBaseline && (
+                  <p className="small muted">
+                    Currently confirmed in actual scope; select another option to preview a hypothetical alternative.
                   </p>
-                ))}
-                <Options node={n} values={currentValues} onChange={(v) => change(n.id, v)} />
+                )}
+                <Options
+                  node={n}
+                  values={entry.selectedOptions}
+                  allowClear={isHypothetical}
+                  clearLabel="Clear hypothetical override"
+                  onChange={(v) => change(n.id, v)}
+                />
               </article>
             );
           })}
-          {!choices.length && <p className="muted">No applicable unresolved structured decisions.</p>}
+          {!optionEntries.length && (
+            <p className="muted">No applicable structured decisions.</p>
+          )}
         </Panel>
 
         <div className="stack">
           <Panel title="Potential additional work">
-            {diff.incompatibilityErrors.length > 0 ? (
+            {displayedIncompatErrors.length > 0 ? (
               <>
                 <Notice kind="error">Choose compatible options to continue.</Notice>
-                <List values={diff.incompatibilityErrors} empty="" />
+                <List values={displayedIncompatErrors} empty="" />
               </>
             ) : (
-              <List values={diff.addedPotentialWork} empty="Select an option to explore its effects." />
+              <List
+                values={diff.addedPotentialWork}
+                empty="Select a hypothetical option to explore its effects."
+              />
             )}
           </Panel>
           <Panel title="Additional questions">
@@ -1329,7 +1349,7 @@ export function Brief({
           {canExport ? 'Reviewed draft — client sign-off still required.' : 'Brief preview — export gated pending integrated release.'}
         </strong>{' '}
         {!ENGINE_RELEASE_VERIFIED
-          ? 'ENGINE_RELEASE_VERIFIED remains false until Siddharth’s final ScopeLens reconciliation API and integrated team acceptance pass.'
+          ? 'ENGINE_RELEASE_VERIFIED remains false until integrated browser/live QA and coordinated team release acceptance pass.'
           : !canExport
             ? 'Complete all pending AI capability/requirement reviews and resolve conflicts before exporting.'
             : ''}{' '}

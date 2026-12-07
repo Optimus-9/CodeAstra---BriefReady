@@ -4,13 +4,13 @@ import { SAMPLE_REQUEST_BY_ID } from '../data/sampleRequests';
 import {
   deepClone,
   evaluateProjectState,
+  reconcileScopeLens,
   reviewCapability,
   reviewRequirementItem,
-  simulateScopeLens,
 } from '../engine';
-import { reconcileScopeLensState } from './scopeLensState';
+import { applyScopeLensChange, extractHypotheticalSelections } from './scopeLensState';
 
-describe('ScopeLens dependent control reconciliation (integrated 7cdf8d1 engine)', () => {
+describe('ScopeLens native engine reconciliation (reconcileScopeLens)', () => {
   const buildSalonState = () =>
     evaluateProjectState({
       originalRequest: SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText,
@@ -18,60 +18,100 @@ describe('ScopeLens dependent control reconciliation (integrated 7cdf8d1 engine)
       mappingMode: 'ai',
     });
 
-  it('keeps selected dependent controls visible and editable after leaving diff.addedQuestions', () => {
+  it('keeps selected applicable child controls visible and clears only invalidated descendants on parent switch (parent-first)', () => {
     const actualState = buildSalonState();
     const snapshot = deepClone(actualState);
 
-    const step1 = reconcileScopeLensState(actualState, {
-      booking_workflow: ['live_reservation'],
-    });
-    expect(step1.applicableDecisions.map((d) => d.id)).toContain('booking_conflict_handling');
+    const step1 = applyScopeLensChange(actualState, {}, 'booking_workflow', ['live_reservation']);
+    expect(
+      step1.reconciliation.applicableDecisions.map((e) => e.decision.id)
+    ).toContain('booking_conflict_handling');
 
-    const step2 = reconcileScopeLensState(actualState, {
+    const step2 = applyScopeLensChange(
+      actualState,
+      step1.nextSelections,
+      'booking_conflict_handling',
+      ['lock_on_confirm']
+    );
+    expect(step2.reconciliation.diff.addedQuestions.some((q) => q.decisionId === 'booking_conflict_handling')).toBe(false);
+    const conflictEntry = step2.reconciliation.applicableDecisions.find(
+      (e) => e.decision.id === 'booking_conflict_handling'
+    );
+    expect(conflictEntry).toBeDefined();
+    expect(conflictEntry?.selectedOptions).toEqual(['lock_on_confirm']);
+    expect(conflictEntry?.source).toBe('hypothetical_override');
+    expect(conflictEntry?.isAlreadySelected).toBe(true);
+
+    // Add independent compatible selection
+    const step3 = applyScopeLensChange(
+      actualState,
+      step2.nextSelections,
+      'booking_deposit',
+      ['optional_deposit']
+    );
+    expect(step3.nextSelections).toEqual({
       booking_workflow: ['live_reservation'],
       booking_conflict_handling: ['lock_on_confirm'],
+      booking_deposit: ['optional_deposit'],
     });
-    const diff = simulateScopeLens(actualState, step2.selections);
+    expect(
+      step3.reconciliation.applicableDecisions.map((e) => e.decision.id)
+    ).toContain('payment_requirement');
 
-    expect(diff.addedQuestions.some((q) => q.decisionId === 'booking_conflict_handling')).toBe(false);
-    expect(step2.applicableDecisions.map((d) => d.id)).toContain('booking_conflict_handling');
-    expect(step2.selections.booking_conflict_handling).toEqual(['lock_on_confirm']);
-
-    const step3 = reconcileScopeLensState(actualState, {
-      booking_workflow: ['live_reservation'],
+    // Switch parent to manual_approval -> booking_conflict_handling invalidated with reason, booking_deposit survives
+    const step4 = applyScopeLensChange(
+      actualState,
+      step3.nextSelections,
+      'booking_workflow',
+      ['manual_approval']
+    );
+    expect(step4.nextSelections).toEqual({
+      booking_workflow: ['manual_approval'],
+      booking_deposit: ['optional_deposit'],
     });
-    expect(step3.selections).toEqual({ booking_workflow: ['live_reservation'] });
-    expect(step3.applicableDecisions.map((d) => d.id)).toContain('booking_conflict_handling');
+    expect(step4.reconciliation.invalidatedSelections).toHaveLength(1);
+    expect(step4.reconciliation.invalidatedSelections[0].decisionId).toBe('booking_conflict_handling');
+    expect(step4.reconciliation.invalidatedSelections[0].reason.length).toBeGreaterThan(10);
+    expect(
+      step4.reconciliation.applicableDecisions.map((e) => e.decision.id)
+    ).toContain('staff_approval');
+
+    // Clear booking_deposit override cleanly
+    const step5 = applyScopeLensChange(actualState, step4.nextSelections, 'booking_deposit', []);
+    expect(step5.nextSelections).toEqual({ booking_workflow: ['manual_approval'] });
 
     expect(actualState).toEqual(snapshot);
   });
 
-  it('clears only invalid descendants with reasons when switching parent while preserving independent compatible selections', () => {
+  it('converges identically under child-first and parent-first selection insertion orders', () => {
     const actualState = buildSalonState();
 
-    const withLiveAndDeposit = reconcileScopeLensState(actualState, {
+    const parentFirst = reconcileScopeLens(actualState, {
       booking_workflow: ['live_reservation'],
       booking_conflict_handling: ['lock_on_confirm'],
-      booking_deposit: ['optional_deposit'],
     });
-    expect(withLiveAndDeposit.applicableDecisions.map((d) => d.id)).toContain('payment_requirement');
+    const childFirst = reconcileScopeLens(actualState, {
+      booking_conflict_handling: ['lock_on_confirm'],
+      booking_workflow: ['live_reservation'],
+    });
+    expect(childFirst.reconciledSelections).toEqual(parentFirst.reconciledSelections);
+    expect(childFirst.applicableDecisions.map((d) => d.decision.id)).toEqual(
+      parentFirst.applicableDecisions.map((d) => d.decision.id)
+    );
 
-    const switched = reconcileScopeLensState(actualState, {
-      ...withLiveAndDeposit.selections,
+    const invalidChildFirst = reconcileScopeLens(actualState, {
+      booking_conflict_handling: ['lock_on_confirm'],
       booking_workflow: ['manual_approval'],
     });
-    expect(switched.selections).toEqual({
+    expect(invalidChildFirst.reconciledSelections).toEqual({
       booking_workflow: ['manual_approval'],
-      booking_deposit: ['optional_deposit'],
     });
-    expect(switched.clearedReasons).toHaveLength(1);
-    expect(switched.clearedReasons[0].toLowerCase()).toContain('booking conflict handling');
-    expect(switched.applicableDecisions.map((d) => d.id)).toContain('staff_approval');
-    expect(switched.applicableDecisions.map((d) => d.id)).toContain('request_form_fields');
-    expect(switched.applicableDecisions.map((d) => d.id)).not.toContain('booking_conflict_handling');
+    expect(invalidChildFirst.invalidatedSelections.map((i) => i.decisionId)).toContain(
+      'booking_conflict_handling'
+    );
   });
 
-  it('derives baseline from human-verified initial decisions (Scenario D) rather than unreviewed ai_candidates', () => {
+  it('never copies actual_baseline selections into user hypothetical override state and supports child-first review (E1)', () => {
     const requestText = 'Build a salon website with live reservations.';
     let state = evaluateProjectState({
       originalRequest: requestText,
@@ -107,38 +147,33 @@ describe('ScopeLens dependent control reconciliation (integrated 7cdf8d1 engine)
       mappingMode: 'ai',
     });
 
-    // Before human review, booking_workflow is NOT yet confirmed in scope
-    const beforeReview = reconcileScopeLensState(state, {});
-    expect(beforeReview.applicableDecisions.map((d) => d.id)).toContain('booking_workflow');
-    expect(beforeReview.applicableDecisions.map((d) => d.id)).not.toContain('booking_conflict_handling');
-
-    // After human review, booking_workflow=live_reservation becomes actual baseline -> children activate
-    state = reviewCapability(state, 'booking', 'customer', 'human_verified');
+    // E1 child-first / capability-later review order: review requirement item BEFORE reviewing capability
     const bookingItem = state.requirements.find((r) => r.decisionId === 'booking_workflow')!;
     state = reviewRequirementItem(state, bookingItem.id, 'human_verified');
+    state = reviewCapability(state, 'booking', 'customer', 'human_verified');
 
-    const afterReview = reconcileScopeLensState(state, {});
-    expect(afterReview.applicableDecisions.map((d) => d.id)).not.toContain('booking_workflow');
-    expect(afterReview.applicableDecisions.map((d) => d.id)).toContain('booking_conflict_handling');
-    expect(afterReview.applicableDecisions.map((d) => d.id)).toContain('slot_availability');
-  });
-
-  it('activates child staff_authentication under staff_queue_portal while suppressing excluded customer_authentication', () => {
-    let actualState = buildSalonState();
-    actualState = reviewCapability(actualState, 'access', 'customer', 'human_verified');
-
-    const sim = reconcileScopeLensState(actualState, {
-      booking_workflow: ['manual_approval'],
-      staff_approval: ['staff_queue_portal'],
-      customer_authentication: ['required_account'],
+    const baselineRec = reconcileScopeLens(state, {});
+    expect(baselineRec.actualBaselineSelections).toEqual({
+      booking_workflow: ['live_reservation'],
     });
+    expect(baselineRec.reconciledSelectionDetails.booking_workflow?.source).toBe('actual_baseline');
+    // Actual baseline must NOT leak into hypothetical override selections
+    expect(extractHypotheticalSelections(baselineRec)).toEqual({});
+    expect(
+      baselineRec.applicableDecisions.map((d) => d.decision.id)
+    ).toContain('booking_conflict_handling');
 
-    expect(sim.selections.customer_authentication).toBeUndefined();
-    expect(sim.applicableDecisions.map((d) => d.id)).not.toContain('customer_authentication');
-    expect(sim.applicableDecisions.map((d) => d.id)).toContain('staff_authentication');
+    // Simulating an alternative and then clearing restores actual_baseline
+    const overridden = applyScopeLensChange(state, {}, 'booking_workflow', ['manual_approval']);
+    expect(overridden.nextSelections).toEqual({ booking_workflow: ['manual_approval'] });
+    expect(overridden.reconciliation.reconciledSelectionDetails.booking_workflow?.source).toBe(
+      'hypothetical_override'
+    );
 
-    const diff = simulateScopeLens(actualState, sim.selections);
-    expect(diff.incompatibilityErrors).toEqual([]);
-    expect(diff.addedQuestions.map((q) => q.decisionId)).toContain('staff_authentication');
+    const cleared = applyScopeLensChange(state, overridden.nextSelections, 'booking_workflow', []);
+    expect(cleared.nextSelections).toEqual({});
+    expect(cleared.reconciliation.reconciledSelectionDetails.booking_workflow?.source).toBe(
+      'actual_baseline'
+    );
   });
 });

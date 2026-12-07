@@ -261,14 +261,26 @@ describe('frontend integrated acceptance checks (merged 7cdf8d1 engine)', () => 
     );
     expect(questionsHtml).toContain('Accepted as sufficient');
 
+    const stateWithConcreteReply = recordClientReply(state, {
+      id: 'reply_catalog_concrete',
+      decisionId: 'catalog_scope',
+      selectedOptions: ['fixed_pages'],
+      text: 'Home, Services, Contact.',
+      sourceNote: 'Client email',
+      timestamp: '2026-12-07T12:06:00Z',
+    });
+
     const scopeHtml = renderToStaticMarkup(
       createElement(ScopeLens, {
-        p: state,
-        selections: {},
+        p: stateWithConcreteReply,
+        selections: { booking_deposit: ['optional_deposit'] },
         setSelections: () => {},
         onNext: () => {},
       })
     );
     expect(scopeHtml).toContain('Hypothetical choices');
+    expect(scopeHtml).toContain('Actual baseline');
+    expect(scopeHtml).toContain('Simulated override');
+    expect(scopeHtml).toContain('1 hypothetical override active');
   });
 });
