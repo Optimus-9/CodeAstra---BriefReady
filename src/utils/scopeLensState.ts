@@ -1,55 +1,75 @@
-import { getDecisionNode, resolveActiveDecisionGraph } from '../engine';
+import {
+  getDecisionNode,
+  isItemConfirmedInScope,
+  resolveActiveDecisionGraph,
+  validateDecisionSelection,
+} from '../engine';
 import type { DecisionNode, ProjectState, ScopeLensSelection } from '../types/brief';
 
-function isDecisionAlreadyConfirmed(p: ProjectState, decision: DecisionNode): boolean {
-  const confirmedInReqs = p.requirements.some(
-    (r) =>
-      r.status === 'Confirmed' &&
-      !r.supersededBy &&
-      r.reviewState !== 'rejected' &&
-      r.reviewState !== 'unverified_quote' &&
-      r.reviewState !== 'user_edited_unverified' &&
-      (r.decisionId === decision.id || r.field === decision.field)
-  );
-  if (confirmedInReqs) return true;
+function buildActualBaselineSelections(p: ProjectState): Map<string, string[]> {
+  const baseline = new Map<string, string[]>();
 
-  const blockedReplyIds = new Set(
-    p.conflicts
-      .filter((c) => !c.resolved || c.resolution === 'keep_original')
-      .map((c) => c.replyId)
-  );
-
-  return p.recordedReplies.some((reply) => {
-    if (blockedReplyIds.has(reply.id) || reply.decisionId !== decision.id) return false;
-    const opts = (reply.selectedOptions ?? []).filter((o) => o !== 'undecided' && o !== 'other');
-    return opts.length > 0;
-  });
-}
-
-function getActualConcreteSelections(p: ProjectState): Map<string, string[]> {
-  const blockedReplyIds = new Set(
-    p.conflicts
-      .filter((c) => !c.resolved || c.resolution === 'keep_original')
-      .map((c) => c.replyId)
-  );
-  const map = new Map<string, string[]>();
-  for (const reply of p.recordedReplies) {
-    if (blockedReplyIds.has(reply.id) || !reply.decisionId || !reply.selectedOptions?.length) {
+  for (const req of p.requirements) {
+    if (!isItemConfirmedInScope(req) || !req.decisionId || !req.selectedOptions?.length) {
       continue;
     }
-    const concrete = reply.selectedOptions.filter((o) => o !== 'undecided' && o !== 'other');
-    if (concrete.length > 0) {
-      map.set(reply.decisionId, concrete);
+    const validation = validateDecisionSelection({
+      decisionId: req.decisionId,
+      selectedOptions: req.selectedOptions,
+      text: req.value,
+      capabilities: p.capabilities,
+      requirements: p.requirements,
+      selectedOptionsByDecision: baseline,
+    });
+    if (validation.valid && validation.resolved && validation.concreteOptions.length > 0) {
+      baseline.set(req.decisionId, validation.concreteOptions);
     }
   }
-  return map;
+
+  const blockedReplyIds = new Set(
+    p.conflicts
+      .filter((c) => !c.resolved || c.resolution === 'keep_original')
+      .map((c) => c.replyId)
+  );
+
+  for (const reply of p.recordedReplies) {
+    if (blockedReplyIds.has(reply.id) || !reply.decisionId) continue;
+    const validation = validateDecisionSelection({
+      decisionId: reply.decisionId,
+      selectedOptions: reply.selectedOptions,
+      text: reply.text,
+      acceptedAsSufficient: reply.acceptedAsSufficient,
+      capabilities: p.capabilities,
+      requirements: p.requirements,
+      selectedOptionsByDecision: baseline,
+    });
+    if (validation.valid && validation.resolved && validation.concreteOptions.length > 0) {
+      baseline.set(reply.decisionId, validation.concreteOptions);
+    }
+  }
+
+  return baseline;
+}
+
+function isDecisionAlreadyConfirmed(
+  p: ProjectState,
+  decision: DecisionNode,
+  baselineSelections: Map<string, string[]>
+): boolean {
+  if (baselineSelections.has(decision.id)) return true;
+  return p.requirements.some(
+    (r) =>
+      isItemConfirmedInScope(r) &&
+      (r.decisionId === decision.id || r.field === decision.field)
+  );
 }
 
 function buildCombinedSelectionMap(
   p: ProjectState,
+  baselineSelections: Map<string, string[]>,
   selections: ScopeLensSelection
 ): Map<string, string[]> {
-  const combined = getActualConcreteSelections(p);
+  const combined = new Map(baselineSelections);
   for (const [decisionId, rawOptions] of Object.entries(selections)) {
     const node = getDecisionNode(decisionId);
     if (!node) continue;
@@ -61,15 +81,18 @@ function buildCombinedSelectionMap(
       combined.set(decisionId, concrete);
     }
   }
+  // Keep unused parameter reference clean if future validation needs p
+  void p;
   return combined;
 }
 
 /**
- * Reconciles hypothetical ScopeLens selections against the canonical engine decision graph
- * (`resolveActiveDecisionGraph`) so that:
- * - Active selected controls remain visible even after their hypothetical question resolves.
- * - Independent compatible selections are preserved when another decision changes.
- * - Inactive or invalid descendant selections are cleared without hiding active controls.
+ * Interim ScopeLens UI adapter built strictly on canonical engine exports
+ * (`isItemConfirmedInScope`, `validateDecisionSelection`, `resolveActiveDecisionGraph`).
+ * Keeps selected applicable controls visible after leaving `diff.addedQuestions`,
+ * preserves independent compatible selections, and clears inactive/invalidated children
+ * with human-readable reasons until Siddharth publishes an engine-owned ScopeLensDiff
+ * applicability/reconciliation field.
  */
 export function reconcileScopeLensState(
   p: ProjectState,
@@ -77,8 +100,12 @@ export function reconcileScopeLensState(
 ): {
   selections: ScopeLensSelection;
   applicableDecisions: DecisionNode[];
+  clearedReasons: string[];
 } {
+  const baselineSelections = buildActualBaselineSelections(p);
   const next: ScopeLensSelection = {};
+  const clearedReasons: string[] = [];
+
   for (const [decId, opts] of Object.entries(rawSelections)) {
     if (!opts?.length) continue;
     const node = getDecisionNode(decId);
@@ -92,16 +119,24 @@ export function reconcileScopeLensState(
 
   let activeNodes: DecisionNode[] = [];
   for (let pass = 0; pass < 32; pass++) {
-    activeNodes = resolveActiveDecisionGraph(p.capabilities, buildCombinedSelectionMap(p, next));
+    activeNodes = resolveActiveDecisionGraph(
+      p.capabilities,
+      buildCombinedSelectionMap(p, baselineSelections, next)
+    );
     const editableIds = new Set(
       activeNodes
-        .filter((d) => !!d.options?.length && !isDecisionAlreadyConfirmed(p, d))
+        .filter((d) => !!d.options?.length && !isDecisionAlreadyConfirmed(p, d, baselineSelections))
         .map((d) => d.id)
     );
 
     let changed = false;
     for (const decId of Object.keys(next)) {
       if (!editableIds.has(decId)) {
+        const node = getDecisionNode(decId);
+        const label = node?.field ? node.field.replace(/_/g, ' ') : decId;
+        clearedReasons.push(
+          `Cleared "${label}" because its parent dependency or actor applicability is no longer active.`
+        );
         delete next[decId];
         changed = true;
       }
@@ -110,10 +145,10 @@ export function reconcileScopeLensState(
   }
 
   const applicableDecisions = activeNodes.filter(
-    (d) => !!d.options?.length && !isDecisionAlreadyConfirmed(p, d)
+    (d) => !!d.options?.length && !isDecisionAlreadyConfirmed(p, d, baselineSelections)
   );
 
-  return { selections: next, applicableDecisions };
+  return { selections: next, applicableDecisions, clearedReasons };
 }
 
 export function getDecisionIncompatibilityErrors(

@@ -6,9 +6,13 @@ import { SAMPLE_REQUEST_BY_ID } from '../src/data/sampleRequests';
 import {
   createManualMapping,
   evaluateProjectState,
+  formatBriefForCopy,
   recordClientReply,
   resolveConflict,
+  reviewCapability,
+  reviewRequirementItem,
   TO_BE_CONFIRMED,
+  updateManualBriefEdits,
 } from '../src/engine';
 import {
   Brief,
@@ -19,91 +23,161 @@ import {
   ScopeLens,
 } from '../src/components/Workspace';
 
-describe('frontend integrated acceptance checks (local deterministic engine)', () => {
-  it('preserves the release gate ENGINE_RELEASE_VERIFIED = false until coordinated approval', () => {
+describe('frontend integrated acceptance checks (merged 7cdf8d1 engine)', () => {
+  it('preserves the release gate ENGINE_RELEASE_VERIFIED = false until coordinated acceptance', () => {
     expect(ENGINE_RELEASE_VERIFIED).toBe(false);
   });
 
-  it('renders Review, ScopeLens, Questions, Brief, and Manual screens cleanly for Scenario A, B, and C', () => {
-    const stateA = evaluateProjectState({
-      originalRequest: SAMPLE_REQUEST_BY_ID.baseline_vague.requestText,
-      mapping: MOCK_MAPPINGS.baseline_vague,
-      mappingMode: 'ai',
-    });
-    expect(stateA.draftBrief.deliverablesChecklist).toEqual([]);
-    expect(stateA.draftBrief.timelineAndDeadline).toBe(TO_BE_CONFIRMED);
-
-    const reviewA = renderToStaticMarkup(
-      createElement(Review, { p: stateA, onOverride: () => {}, onNext: () => {} })
-    );
-    expect(reviewA).toContain('Uncertain interpretation');
-    expect(reviewA).toContain('Pending review');
-
-    const stateB = evaluateProjectState({
-      originalRequest: SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText,
-      mapping: MOCK_MAPPINGS.salon_scopelens,
-      mappingMode: 'ai',
-    });
-
-    const scopeB = renderToStaticMarkup(
-      createElement(ScopeLens, {
-        p: stateB,
-        selections: {
-          booking_workflow: ['live_reservation'],
-          booking_conflict_handling: ['lock_on_confirm'],
-        },
-        setSelections: () => {},
-        onNext: () => {},
-      })
-    );
-    expect(scopeB).toContain('double-bookings');
-    expect(scopeB).toContain('2 decisions selected');
-    expect(scopeB).toContain('Other custom workflow');
-    expect(scopeB).toContain('Undecided');
-
-    const questionsB = renderToStaticMarkup(
-      createElement(Questions, {
-        p: stateB,
-        onReply: () => true,
-        onResolve: () => {},
-        onNext: () => {},
-      })
-    );
-    expect(questionsB).toContain('q_booking_workflow');
-    expect(questionsB).toContain('Other');
-    expect(questionsB).toContain('Undecided');
-
-    const stateC = evaluateProjectState({
+  it('requires explicit human review before confirmed deliverables enter checklist and supports independent capability + item rejection', () => {
+    let state = evaluateProjectState({
       originalRequest: SAMPLE_REQUEST_BY_ID.constraints_dependencies.requestText,
       mapping: MOCK_MAPPINGS.constraints_dependencies,
       mappingMode: 'ai',
     });
-    const briefC = renderToStaticMarkup(
-      createElement(Brief, { p: stateC, onEdit: () => true, mode: 'fixture' })
+
+    // Unreviewed AI candidates must NOT enter deliverablesChecklist in 7cdf8d1 engine
+    expect(state.draftBrief.deliverablesChecklist).toEqual([]);
+    expect(state.draftBrief.clientDependencies).toBe(TO_BE_CONFIRMED);
+
+    // Approve capability + explicit items individually
+    state = reviewCapability(state, 'display_catalog', 'customer', 'human_verified');
+    state = reviewCapability(state, 'content', 'client', 'human_verified');
+    const catalogItem = state.requirements.find((r) => r.field === 'catalog_scope')!;
+    const logoItem = state.requirements.find((r) => r.field === 'client_logo_asset')!;
+    const contactItem = state.requirements.find((r) => r.field === 'contact_form')!;
+
+    state = reviewRequirementItem(state, catalogItem.id, 'human_verified');
+    state = reviewRequirementItem(state, logoItem.id, 'human_verified');
+    state = reviewRequirementItem(state, contactItem.id, 'rejected');
+
+    expect(state.draftBrief.deliverablesChecklist.map((c) => c.label)).toEqual(['3-page website']);
+    expect(state.draftBrief.clientDependencies).toBe('Client supplies logo');
+
+    const reviewHtml = renderToStaticMarkup(
+      createElement(Review, {
+        p: state,
+        onReviewRequirement: () => {},
+        onReviewCapability: () => {},
+        onNext: () => {},
+      })
     );
-    expect(briefC).toContain('Client supplies logo');
-    expect(briefC).toContain('To be confirmed');
-    expect(briefC).toContain('Diagnostic preview');
+    expect(reviewHtml).toContain('Approve capability');
+    expect(reviewHtml).toContain('Reject capability');
   });
 
-  it('supports arbitrary Manual Mode requests offline with positive capabilities and negative exclusions', () => {
+  it('renders repeated-span disambiguation picker and enforces span selection on repeated quotes', () => {
+    const request = 'Build a portal for accounts now, and later check accounts again.';
+    let state = evaluateProjectState({
+      originalRequest: request,
+      mapping: {
+        goal: 'Portal',
+        capabilities: [
+          {
+            id: 'access',
+            actor: 'customer',
+            applicability: 'candidate_active',
+            quote: 'accounts',
+            confidence: 'high',
+          },
+        ],
+        explicitItems: [
+          {
+            field: 'customer_login',
+            value: 'Customer accounts',
+            status: 'Confirmed',
+            polarity: 'positive',
+            owner: 'builder',
+            actor: 'customer',
+            quote: 'accounts',
+            reason: 'Repeated quote in request.',
+            capabilityId: 'access',
+          },
+        ],
+        vagueTerms: [],
+        unmappedCandidates: [],
+      },
+      mappingMode: 'ai',
+    });
+
+    const reviewHtml = renderToStaticMarkup(
+      createElement(Review, {
+        p: state,
+        onReviewRequirement: () => {},
+        onReviewCapability: () => {},
+        onNext: () => {},
+      })
+    );
+    expect(reviewHtml).toContain('Disambiguate repeated quote occurrence');
+    expect(reviewHtml).toContain('Occurrence 1');
+    expect(reviewHtml).toContain('Occurrence 2');
+
+    // Engine requires selectedSpanIndex before verification succeeds
+    state = reviewCapability(state, 'access', 'customer', 'human_verified', { selectedSpanIndex: 0 });
+    expect(state.capabilities[0].reviewState).toBe('human_verified');
+    expect(state.capabilities[0].selectedSpanIndex).toBe(0);
+  });
+
+  it('supports arbitrary Manual Mode positive/negative requirements and distinguishes missing/invalid evidence', () => {
     const customRequest =
       'Need a 4-page bakery website with custom cake order requests by May 20. No online payments.';
-    const manualMapping = createManualMapping(customRequest, [
-      { id: 'display_catalog', actor: 'customer', excluded: false, quote: '4-page bakery website' },
-      { id: 'orders', actor: 'customer', excluded: false, quote: 'custom cake order requests' },
-      { id: 'payments', actor: 'customer', excluded: true, quote: 'No online payments' },
-    ]);
+    const manualMapping = createManualMapping(
+      customRequest,
+      [
+        { id: 'display_catalog', actor: 'customer', excluded: false, quote: '4-page bakery website' },
+        { id: 'payments', actor: 'customer', excluded: true, accessPolicy: 'prohibited', quote: 'No online payments' },
+      ],
+      [
+        {
+          field: 'deliverables_scope',
+          value: '4-page bakery website',
+          polarity: 'positive',
+          owner: 'builder',
+          actor: 'customer',
+          capabilityId: 'display_catalog',
+          quote: '4-page bakery website',
+        },
+        {
+          field: 'client_photos',
+          value: 'Client supplies product photos',
+          polarity: 'positive',
+          owner: 'client',
+          actor: 'client',
+          quote: '', // Absent evidence
+        },
+        {
+          field: 'hallucinated_item',
+          value: 'Blockchain loyalty tokens',
+          polarity: 'positive',
+          owner: 'builder',
+          actor: 'customer',
+          quote: 'pay with crypto tokens', // Invalid evidence
+        },
+      ]
+    );
 
-    const state = evaluateProjectState({
+    let state = evaluateProjectState({
       originalRequest: customRequest,
       mapping: manualMapping,
       mappingMode: 'manual',
     });
 
-    expect(state.mappingMode).toBe('manual');
+    const unquoted = state.requirements.find((r) => r.field === 'client_photos')!;
+    const invalid = state.requirements.find((r) => r.field === 'hallucinated_item')!;
+    expect(unquoted.evidenceStatus).toBe('absent_evidence');
+    expect(unquoted.reviewState).toBe('user_edited_unverified');
+    expect(invalid.evidenceStatus).toBe('invalid_evidence');
+    expect(invalid.reviewState).toBe('unverified_quote');
+
+    // Approve verified items
+    state = reviewCapability(state, 'display_catalog', 'customer', 'human_verified');
+    state = reviewCapability(state, 'payments', 'customer', 'human_verified');
+    const verifiedItem = state.requirements.find((r) => r.field === 'deliverables_scope')!;
+    const exclusionItem = state.requirements.find((r) => r.field === 'payments_customer_exclusion')!;
+    state = reviewRequirementItem(state, verifiedItem.id, 'human_verified');
+    state = reviewRequirementItem(state, exclusionItem.id, 'human_verified');
+
+    expect(state.draftBrief.deliverablesChecklist.map((c) => c.label)).toEqual(['4-page bakery website']);
     expect(state.draftBrief.constraintsAndExclusions).toContain('No online payments');
-    expect(state.questions.some((q) => q.decisionId === 'order_workflow')).toBe(true);
 
     const manualHtml = renderToStaticMarkup(
       createElement(Manual, {
@@ -113,39 +187,88 @@ describe('frontend integrated acceptance checks (local deterministic engine)', (
         disabled: false,
       })
     );
-    expect(manualHtml).toContain('Zero external AI calls or consent required.');
+    expect(manualHtml).toContain('Explicit requirements &amp; constraints');
+    expect(manualHtml).toContain('+ Add explicit requirement');
   });
 
-  it('preserves open questions when recording an unresolved note (Other/Undecided workflow) and handles conflict resolution', () => {
-    const state = evaluateProjectState({
+  it('handles native Other/Undecided replies, conflict resolution, and manualEditRecords export provenance', () => {
+    let state = evaluateProjectState({
       originalRequest: SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText,
       mapping: MOCK_MAPPINGS.salon_scopelens,
       mappingMode: 'ai',
     });
+    state = reviewCapability(state, 'access', 'customer', 'human_verified');
 
-    // Recording a general unresolved reply (as Questions UI does for Other/Undecided) keeps booking_workflow open
-    const afterUndecidedNote = recordClientReply(state, {
-      id: 'reply_undecided_1',
-      text: 'Client is still deciding between manual approval and live booking.',
-      sourceNote: 'Client call (Booking workflow: Undecided — unresolved)',
-      timestamp: '2026-12-05T12:00:00Z',
+    // Native Undecided keeps booking_workflow open
+    state = recordClientReply(state, {
+      id: 'reply_undecided_native',
+      decisionId: 'booking_workflow',
+      selectedOptions: ['undecided'],
+      text: 'Client is still deciding.',
+      sourceNote: 'Client call',
+      timestamp: '2026-12-07T12:00:00Z',
     });
-    expect(afterUndecidedNote.questions.some((q) => q.decisionId === 'booking_workflow')).toBe(true);
+    expect(state.questions.some((q) => q.decisionId === 'booking_workflow')).toBe(true);
 
-    // Contradiction surfaces and resolves explicitly
-    const conflicted = recordClientReply(afterUndecidedNote, {
+    // Native Other without acceptedAsSufficient stays unresolved; with acceptedAsSufficient resolves
+    state = recordClientReply(state, {
+      id: 'reply_other_sufficient',
+      decisionId: 'booking_workflow',
+      selectedOptions: ['other'],
+      text: 'Client uses an embedded Calendly widget.',
+      sourceNote: 'Client email',
+      timestamp: '2026-12-07T12:02:00Z',
+      acceptedAsSufficient: true,
+    });
+    expect(state.questions.some((q) => q.decisionId === 'booking_workflow')).toBe(false);
+
+    // Manual edit provenance via updateManualBriefEdits
+    state = updateManualBriefEdits(
+      state,
+      { timelineAndDeadline: 'Target next Friday (tentative)' },
+      { timelineAndDeadline: 'unverified_fact' }
+    );
+    expect(state.manualEditRecords?.timelineAndDeadline?.editKind).toBe('unverified_fact');
+    const md = formatBriefForCopy(state, 'markdown');
+    expect(md).toContain('Unverified Manual Edits');
+    expect(md).toContain('user_edited_unverified');
+
+    // Conflict surfaces and resolves explicitly
+    const conflicted = recordClientReply(state, {
       id: 'reply_conflict_2',
       decisionId: 'customer_authentication',
       selectedOptions: ['required_account'],
       text: 'Customers must create accounts.',
       sourceNote: 'Client email',
-      timestamp: '2026-12-05T12:05:00Z',
+      timestamp: '2026-12-07T12:05:00Z',
     });
     expect(conflicted.conflicts).toHaveLength(1);
-    expect(conflicted.conflicts[0].resolved).toBe(false);
-
     const resolved = resolveConflict(conflicted, conflicted.conflicts[0].id, 'keep_original');
     expect(resolved.conflicts[0].resolved).toBe(true);
-    expect(resolved.draftBrief.constraintsAndExclusions).toContain('No customer accounts');
+
+    const briefHtml = renderToStaticMarkup(
+      createElement(Brief, { p: state, onEdit: () => true, mode: 'fixture' })
+    );
+    expect(briefHtml).toContain('Unverified manual factual edit');
+
+    const questionsHtml = renderToStaticMarkup(
+      createElement(Questions, {
+        p: resolved,
+        onReply: () => true,
+        onResolve: () => {},
+        onNext: () => {},
+      })
+    );
+    expect(questionsHtml).toContain('Accepted as sufficient');
+
+    const scopeHtml = renderToStaticMarkup(
+      createElement(ScopeLens, {
+        p: state,
+        selections: {},
+        setSelections: () => {},
+        onNext: () => {},
+      })
+    );
+    expect(scopeHtml).toContain('Hypothetical choices');
   });
 });

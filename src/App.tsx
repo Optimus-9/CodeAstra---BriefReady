@@ -1,15 +1,56 @@
 import { useEffect, useRef, useState } from 'react';
 import { SAMPLE_REQUESTS } from './data/sampleRequests';
 import { MOCK_MAPPINGS } from './data/mockMappings';
-import { createManualMapping, evaluateProjectState, recordClientReply, resolveConflict } from './engine';
-import type { DraftBrief, EditableBriefField, ProjectState, RecordedReply, ScopeLensSelection, SemanticMappingCandidate, UserItemOverride } from './types/brief';
-import { Brief, Heading, Manual, Notice, Panel, PROVIDER_DISCLOSURE, Questions, Review, ScopeLens, type ManualSelection } from './components/Workspace';
-import { CLIENT_REQUEST_TIMEOUT_MS, getMapRequestBodyBytes, MAX_REQUEST_BODY_BYTES, MAX_REQUEST_CODE_UNITS, submitMapRequest, validateMapRequestInput } from './utils/mapRequest';
-import { CONSENT_CHECKBOX_LABEL, ELIGIBILITY_NOTICE, GEMINI_TERMS_URL, PROVIDER_DISCLOSURE_PARAGRAPHS } from './utils/privacy';
+import {
+  createManualMapping,
+  evaluateProjectState,
+  recordClientReply,
+  resolveConflict,
+  reviewCapability,
+  reviewRequirementItem,
+  updateManualBriefEdits,
+} from './engine';
+import type {
+  ActorType,
+  CapabilityId,
+  EditableBriefField,
+  ManualExplicitItemInput,
+  ProjectState,
+  RecordedReply,
+  RequirementStatus,
+  ScopeLensSelection,
+  SemanticMappingCandidate,
+} from './types/brief';
+import {
+  Brief,
+  Heading,
+  Manual,
+  Notice,
+  Panel,
+  PROVIDER_DISCLOSURE,
+  Questions,
+  Review,
+  ScopeLens,
+  type ManualSelection,
+} from './components/Workspace';
+import {
+  CLIENT_REQUEST_TIMEOUT_MS,
+  getMapRequestBodyBytes,
+  MAX_REQUEST_BODY_BYTES,
+  MAX_REQUEST_CODE_UNITS,
+  submitMapRequest,
+  validateMapRequestInput,
+} from './utils/mapRequest';
+import {
+  CONSENT_CHECKBOX_LABEL,
+  ELIGIBILITY_NOTICE,
+  GEMINI_TERMS_URL,
+  PROVIDER_DISCLOSURE_PARAGRAPHS,
+} from './utils/privacy';
 
 type View = 'intake' | 'review' | 'scope' | 'questions' | 'brief' | 'manual';
 type Mode = 'fixture' | 'live' | 'manual';
-type Session = { mapping: SemanticMappingCandidate; project: ProjectState; mode: Mode; overrides: UserItemOverride[] };
+type Session = { project: ProjectState; mode: Mode };
 
 const tabs: { id: View; label: string; icon: string; needsProject?: boolean }[] = [
   { id: 'intake', label: 'Project Intake', icon: '▦' },
@@ -98,13 +139,12 @@ export default function App() {
   }
 
   function start(mapping: SemanticMappingCandidate, source: string, mode: Mode) {
-    const stored = structuredClone(mapping);
-    const p = evaluateProjectState({
+    const nextProject = evaluateProjectState({
       originalRequest: source,
-      mapping: structuredClone(stored),
+      mapping: structuredClone(mapping),
       mappingMode: mode === 'manual' ? 'manual' : 'ai',
     });
-    setSession({ mapping: stored, project: p, mode, overrides: [] });
+    setSession({ project: nextProject, mode });
     setSelections({});
     setConsent(false);
     setNotice('');
@@ -122,10 +162,22 @@ export default function App() {
     }
   }
 
-  function manual(items: ManualSelection[]) {
+  function manual(items: ManualSelection[], manualItems: ManualExplicitItemInput[]) {
     if (!valid || busy || !replaceAllowed()) return;
     try {
-      start(createManualMapping(request, items), request, 'manual');
+      const mapping = createManualMapping(
+        request,
+        items.map((item) => ({
+          id: item.id,
+          actor: item.actor,
+          excluded: item.excluded,
+          quote: item.quote,
+          confidence: item.confidence,
+          accessPolicy: item.accessPolicy,
+        })),
+        manualItems
+      );
+      start(mapping, request, 'manual');
     } catch {
       setError('The manual mapping could not be evaluated. Your draft has been preserved.');
     }
@@ -173,44 +225,93 @@ export default function App() {
     }
   }
 
-  function recompute(current: Session, overrides: UserItemOverride[], edits: Partial<DraftBrief>) {
-    return evaluateProjectState({
-      originalRequest: current.project.originalRequest,
-      mapping: structuredClone(current.mapping),
-      mappingMode: current.project.mappingMode,
-      recordedReplies: current.project.recordedReplies,
-      priorConflicts: current.project.conflicts,
-      manualEdits: edits,
-      userOverrides: overrides,
-    });
-  }
-
-  function override(o: UserItemOverride) {
+  function handleReviewRequirement(
+    itemId: string,
+    decision: 'human_verified' | 'rejected',
+    options?: { status?: RequirementStatus; selectedSpanIndex?: number }
+  ) {
     if (!session) return;
     try {
-      const overrides = [...session.overrides.filter((x) => x.itemId !== o.itemId), o];
-      const p = recompute(session, overrides, session.project.manualBriefEdits);
-      setSession({ ...session, overrides, project: p });
+      setSession((prev) =>
+        prev
+          ? { ...prev, project: reviewRequirementItem(prev.project, itemId, decision, options) }
+          : prev
+      );
       setSelections({});
-      setNotice('Requirement review updated. Capability-level review remains pending engine integration.');
+      setNotice(
+        decision === 'human_verified'
+          ? 'Requirement review saved.'
+          : 'Requirement candidate rejected and removed from active scope.'
+      );
       setError('');
     } catch {
-      setError('The engine could not apply that review. No change was saved.');
+      setError('The engine could not apply that requirement review. No change was saved.');
     }
   }
 
-  function edit(k: EditableBriefField, v: string) {
+  function handleReviewCapability(
+    capabilityId: CapabilityId,
+    actor: ActorType,
+    decision: 'human_verified' | 'rejected',
+    options?: { selectedSpanIndex?: number }
+  ) {
+    if (!session) return;
+    try {
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              project: reviewCapability(prev.project, capabilityId, actor, decision, options),
+            }
+          : prev
+      );
+      setSelections({});
+      setNotice(
+        decision === 'human_verified'
+          ? 'Capability review saved.'
+          : 'Capability candidate rejected and clarification graph updated.'
+      );
+      setError('');
+    } catch {
+      setError('The engine could not apply that capability review. No change was saved.');
+    }
+  }
+
+  function editBriefField(
+    field: EditableBriefField,
+    value: string,
+    editKind?: 'wording_edit' | 'unverified_fact'
+  ) {
     if (!session) return false;
     try {
-      const edits = { ...session.project.manualBriefEdits };
-      if (v.trim()) edits[k] = v;
-      else delete edits[k];
-      setSession({ ...session, project: recompute(session, session.overrides, edits) });
-      setNotice('Draft wording updated; not new verified client evidence.');
+      setSession((prev) => {
+        if (!prev) return prev;
+        const nextEdits = { ...prev.project.manualBriefEdits };
+        const nextKinds: Partial<Record<EditableBriefField, 'wording_edit' | 'unverified_fact'>> = {};
+        for (const [k, rec] of Object.entries(prev.project.manualEditRecords ?? {})) {
+          if (rec) nextKinds[k as EditableBriefField] = rec.editKind;
+        }
+        if (value.trim()) {
+          nextEdits[field] = value;
+          if (editKind) nextKinds[field] = editKind;
+        } else {
+          delete nextEdits[field];
+          delete nextKinds[field];
+        }
+        return {
+          ...prev,
+          project: updateManualBriefEdits(prev.project, nextEdits, nextKinds),
+        };
+      });
+      setNotice(
+        value.trim()
+          ? 'Draft brief edit saved with unverified provenance.'
+          : 'Manual edit removed; verified engine output restored.'
+      );
       setError('');
       return true;
     } catch {
-      setError('The engine could not apply the edit.');
+      setError('The engine could not apply the brief edit.');
       return false;
     }
   }
@@ -218,8 +319,9 @@ export default function App() {
   function reply(r: RecordedReply) {
     if (!session) return false;
     try {
-      const next = recordClientReply(session.project, r);
-      setSession({ ...session, project: next });
+      setSession((prev) =>
+        prev ? { ...prev, project: recordClientReply(prev.project, r) } : prev
+      );
       setSelections({});
       setNotice('Client reply recorded locally. Review the resulting requirements and conflicts.');
       setError('');
@@ -242,7 +344,9 @@ export default function App() {
       return;
     }
     try {
-      setSession({ ...session, project: resolveConflict(session.project, id, action) });
+      setSession((prev) =>
+        prev ? { ...prev, project: resolveConflict(prev.project, id, action) } : prev
+      );
       setSelections({});
       setNotice('Conflict resolution recorded. Recheck the updated scope.');
       setError('');
@@ -378,7 +482,9 @@ export default function App() {
                   <div className="item-heading small muted">
                     <span>
                       {request.length.toLocaleString()} / {MAX_REQUEST_CODE_UNITS.toLocaleString()} characters
-                      {byteLength > MAX_REQUEST_BODY_BYTES ? ` (${byteLength.toLocaleString()} / ${MAX_REQUEST_BODY_BYTES.toLocaleString()} bytes — over limit)` : ''}
+                      {byteLength > MAX_REQUEST_BODY_BYTES
+                        ? ` (${byteLength.toLocaleString()} / ${MAX_REQUEST_BODY_BYTES.toLocaleString()} bytes — over limit)`
+                        : ''}
                     </span>
                     <button
                       type="button"
@@ -527,7 +633,13 @@ export default function App() {
           )}
 
           {view === 'review' && project && (
-            <Review key={sessionId} p={project} onOverride={override} onNext={() => navigate('scope')} />
+            <Review
+              key={sessionId}
+              p={project}
+              onReviewRequirement={handleReviewRequirement}
+              onReviewCapability={handleReviewCapability}
+              onNext={() => navigate('scope')}
+            />
           )}
           {view === 'scope' && project && (
             <ScopeLens
@@ -548,7 +660,7 @@ export default function App() {
             />
           )}
           {view === 'brief' && project && session && (
-            <Brief key={sessionId} p={project} mode={session.mode} onEdit={edit} />
+            <Brief key={sessionId} p={project} mode={session.mode} onEdit={editBriefField} />
           )}
           {view === 'manual' && (
             <Manual key={sessionId} request={request} setRequest={changeRequest} onStart={manual} disabled={busy} />

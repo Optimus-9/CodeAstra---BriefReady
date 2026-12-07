@@ -2,6 +2,8 @@ import { useState, useRef, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import {
   REGISTRY,
+  TO_BE_CONFIRMED,
+  buildVerifiedBaseBrief,
   getDecisionNode,
   simulateScopeLens,
   formatBriefForCopy,
@@ -9,15 +11,19 @@ import {
   getSeparatedBriefLists,
 } from '../engine';
 import type {
+  AccessPolicy,
   ActorType,
   CapabilityId,
   DecisionNode,
   EvidenceSpan,
   EditableBriefField,
+  ManualExplicitItemInput,
+  OwnerRole,
+  Polarity,
   ProjectState,
   RequirementItem,
+  RequirementStatus,
   ScopeLensSelection,
-  UserItemOverride,
   RecordedReply,
 } from '../types/brief';
 import { getProviderDisclosureConfig } from '../utils/privacy';
@@ -29,7 +35,18 @@ import { getDecisionIncompatibilityErrors, reconcileScopeLensState } from '../ut
 export const ENGINE_RELEASE_VERIFIED = false;
 export const PROVIDER_DISCLOSURE = getProviderDisclosureConfig();
 export const actors: ActorType[] = ['customer', 'staff', 'admin', 'client', 'builder', 'general'];
-export type ManualSelection = { id: CapabilityId; actor: ActorType; excluded: boolean; quote: string };
+export const owners: OwnerRole[] = ['builder', 'client', 'shared'];
+export const accessPolicies: AccessPolicy[] = ['prohibited', 'non_mandatory', 'optional', 'required'];
+
+export type ManualSelection = {
+  id: CapabilityId;
+  actor: ActorType;
+  excluded: boolean;
+  quote: string;
+  confidence: 'high' | 'uncertain';
+  accessPolicy?: AccessPolicy;
+};
+
 export const pretty = (s: string) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
 export function Notice({ children, kind = 'info' }: { children: ReactNode; kind?: 'info' | 'warning' | 'error' }) {
@@ -141,7 +158,43 @@ function validSpan(p: ProjectState, s: EvidenceSpan) {
   );
 }
 
-function Evidence({ p, spans, onPick }: { p: ProjectState; spans: EvidenceSpan[]; onPick: (span: EvidenceSpan) => void }) {
+function spanContext(source: string, span: EvidenceSpan): string {
+  const before = source.slice(Math.max(0, span.start - 18), span.start).replace(/\s+/g, ' ');
+  const after = source.slice(span.end, Math.min(source.length, span.end + 18)).replace(/\s+/g, ' ');
+  return `${span.start > 0 ? '…' : ''}${before}[${span.quote}]${after}${span.end < source.length ? '…' : ''}`;
+}
+
+function Evidence({
+  p,
+  spans,
+  hasAmbiguousEvidence,
+  evidenceStatus,
+  unverifiedQuote,
+  onPick,
+}: {
+  p: ProjectState;
+  spans: EvidenceSpan[];
+  hasAmbiguousEvidence?: boolean;
+  evidenceStatus?: string;
+  unverifiedQuote?: string;
+  onPick: (span: EvidenceSpan) => void;
+}) {
+  if (evidenceStatus === 'invalid_evidence' || (unverifiedQuote && !spans.length)) {
+    return (
+      <div className="evidence">
+        <p className="warning-text">
+          Invalid evidence (not found verbatim in source): &ldquo;{unverifiedQuote ?? 'Unknown quote'}&rdquo;
+        </p>
+      </div>
+    );
+  }
+  if (evidenceStatus === 'absent_evidence' && !spans.length) {
+    return (
+      <div className="evidence">
+        <span className="small muted">Absent evidence: no source quotation supplied.</span>
+      </div>
+    );
+  }
   return (
     <div className="evidence">
       {spans.length ? (
@@ -149,8 +202,9 @@ function Evidence({ p, spans, onPick }: { p: ProjectState; spans: EvidenceSpan[]
           validSpan(p, s) ? (
             <button key={i} type="button" className="quote" onClick={() => onPick(s)}>
               “{s.quote}” <span aria-hidden="true">↗</span>
-              {sourceFor(p, s.sourceId)?.indexOf(s.quote) !== sourceFor(p, s.sourceId)?.lastIndexOf(s.quote) && (
-                <small className="warning-text"> · Repeated quote; verify occurrence</small>
+              <small className="muted"> · chars {s.start}–{s.end}</small>
+              {hasAmbiguousEvidence && (
+                <small className="warning-text"> · Repeated quote — choose occurrence below</small>
               )}
             </button>
           ) : (
@@ -166,12 +220,52 @@ function Evidence({ p, spans, onPick }: { p: ProjectState; spans: EvidenceSpan[]
   );
 }
 
+function RepeatedSpanPicker({
+  idPrefix,
+  p,
+  spans,
+  selectedIndex,
+  onSelect,
+}: {
+  idPrefix: string;
+  p: ProjectState;
+  spans: EvidenceSpan[];
+  selectedIndex: number | undefined;
+  onSelect: (idx: number, span: EvidenceSpan) => void;
+}) {
+  return (
+    <fieldset className="options">
+      <legend>Disambiguate repeated quote occurrence (required before verification)</legend>
+      {spans.map((span, idx) => {
+        const src = sourceFor(p, span.sourceId) ?? '';
+        return (
+          <label className={`option ${selectedIndex === idx ? 'chosen' : ''}`} key={`${span.start}-${span.end}`}>
+            <input
+              type="radio"
+              name={`span-${idPrefix}`}
+              checked={selectedIndex === idx}
+              onChange={() => onSelect(idx, span)}
+            />
+            <span>
+              <strong>
+                Occurrence {idx + 1} (chars {span.start}–{span.end})
+              </strong>
+              <small className="preserve">{spanContext(src, span)}</small>
+            </span>
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+}
+
 function statusClass(r: RequirementItem) {
   if (r.supersededBy || r.reviewState === 'rejected') return 'neutral';
   if (
     r.reviewState === 'ai_candidate' ||
     r.reviewState === 'unverified_quote' ||
-    r.reviewState === 'user_edited_unverified'
+    r.reviewState === 'user_edited_unverified' ||
+    r.hasAmbiguousEvidence
   ) {
     return 'pending';
   }
@@ -181,8 +275,11 @@ function statusClass(r: RequirementItem) {
 function statusFor(r: RequirementItem) {
   if (r.supersededBy) return 'Superseded';
   if (r.reviewState === 'rejected') return 'Rejected';
-  if (r.reviewState === 'unverified_quote') return 'Unverified evidence';
-  if (r.reviewState === 'user_edited_unverified') return 'Unverified edit';
+  if (r.reviewState === 'unverified_quote') {
+    return r.evidenceStatus === 'absent_evidence' ? 'Absent evidence' : 'Invalid evidence';
+  }
+  if (r.reviewState === 'user_edited_unverified') return 'Unverified manual entry';
+  if (r.hasAmbiguousEvidence) return `Ambiguous span · pending review`;
   if (r.reviewState === 'ai_candidate') return `Pending review · proposed ${r.status}`;
   return r.status;
 }
@@ -190,28 +287,46 @@ function statusFor(r: RequirementItem) {
 function evidenceInterpretationLabel(p: ProjectState, r: RequirementItem): string {
   const hasValidQuote = r.spans.length > 0 && r.spans.every((s) => validSpan(p, s));
   if (r.reviewState === 'rejected') return 'Rejected by human reviewer';
-  if (r.reviewState === 'unverified_quote') return 'Quote not verified in source · cannot confirm scope';
-  if (r.reviewState === 'user_edited_unverified') return 'Manual draft edit · no client source quote';
+  if (r.evidenceStatus === 'invalid_evidence') return 'Invalid evidence · cannot be promoted to confirmed scope';
+  if (r.evidenceStatus === 'absent_evidence' || r.reviewState === 'user_edited_unverified') {
+    return 'Absent client evidence · unverified manual addition';
+  }
+  if (r.hasAmbiguousEvidence || r.evidenceStatus === 'ambiguous_evidence') {
+    return 'Repeated quote · select intended occurrence before approving';
+  }
   if (r.reviewState === 'ai_candidate') {
     return hasValidQuote
-      ? 'Quote verified in source · AI interpretation pending human review'
-      : 'No verified quote · AI interpretation pending human review';
+      ? 'Quote verified in source · semantic interpretation pending human approval'
+      : 'No verified quote · interpretation pending human review';
   }
-  return hasValidQuote ? 'Quote verified · Human-reviewed interpretation' : 'Engine / decision record';
+  return hasValidQuote ? 'Quote verified · human-verified interpretation' : 'Engine / decision record';
 }
 
 export function Review({
   p,
-  onOverride,
+  onReviewRequirement,
+  onReviewCapability,
   onNext,
 }: {
   p: ProjectState;
-  onOverride: (o: UserItemOverride) => void;
+  onReviewRequirement: (
+    itemId: string,
+    decision: 'human_verified' | 'rejected',
+    options?: { status?: RequirementStatus; selectedSpanIndex?: number }
+  ) => void;
+  onReviewCapability: (
+    capabilityId: CapabilityId,
+    actor: ActorType,
+    decision: 'human_verified' | 'rejected',
+    options?: { selectedSpanIndex?: number }
+  ) => void;
   onNext: () => void;
 }) {
   const [pick, setPick] = useState<EvidenceSpan | null>(null);
   const [sourceId, setSourceId] = useState('original');
   const [filter, setFilter] = useState('All');
+  const [capSpanChoices, setCapSpanChoices] = useState<Record<string, number>>({});
+  const [reqSpanChoices, setReqSpanChoices] = useState<Record<string, number>>({});
   const sourceRef = useRef<HTMLDivElement>(null);
 
   const source = sourceFor(p, sourceId) ?? '';
@@ -238,11 +353,11 @@ export function Review({
       <Heading
         eyebrow="02 / EVIDENCE REVIEW"
         title="AI proposes. You verify."
-        subtitle="Compare each interpretation with the exact client source. A matching quote alone does not prove semantic meaning."
+        subtitle="Compare each capability and requirement with the exact client source. A matching quote alone does not prove semantic approval."
       />
       {!ENGINE_RELEASE_VERIFIED && (
         <Notice kind="warning">
-          <strong>Engine integration preview.</strong> Some candidate items can enter the old engine&apos;s confirmed output before approval. Requirement review is available; capability-level approval and corrected final output are pending the engine owner.
+          <strong>Release verification pending.</strong> Native capability and requirement review is active. Final export remains gated until Siddharth&apos;s final ScopeLens reconciliation API and integrated team acceptance complete.
         </Notice>
       )}
       <div className="split review-grid">
@@ -275,32 +390,95 @@ export function Review({
             )}
           </div>
           <p className="small muted">
-            Select an evidence quote to highlight its verified location. The original request never changes.
+            Select an evidence quote to highlight its exact span. The original request is immutable.
           </p>
 
           <h3>Capability candidates ({pendingCaps} pending review)</h3>
           {p.capabilities.map((c, i) => {
+            const capKey = `${c.id}:${c.actor}`;
             const capName = REGISTRY.capabilities.find((x) => x.id === c.id)?.name ?? c.id;
+            const chosenIdx = capSpanChoices[capKey] ?? c.selectedSpanIndex;
+            const blockedByEvidence =
+              c.evidenceStatus === 'invalid_evidence' ||
+              c.evidenceStatus === 'absent_evidence' ||
+              c.reviewState === 'unverified_quote';
+            const needsDisambiguation = Boolean(c.hasAmbiguousEvidence && c.candidateSpans?.length);
+            const canApproveCap = !blockedByEvidence && (!needsDisambiguation || chosenIdx !== undefined);
+
             return (
-              <div className="mini-card" key={`${c.id}-${c.actor}-${i}`}>
+              <div className="mini-card" key={`${capKey}-${i}`}>
                 <div className="item-heading">
                   <strong>{capName}</strong>
-                  <span className={`tag ${c.reviewState === 'ai_candidate' || c.confidence === 'uncertain' ? 'pending' : c.reviewState === 'rejected' ? 'neutral' : 'confirmed'}`}>
+                  <span
+                    className={`tag ${
+                      c.reviewState === 'ai_candidate' || c.confidence === 'uncertain' || c.hasAmbiguousEvidence
+                        ? 'pending'
+                        : c.reviewState === 'rejected' || c.reviewState === 'unverified_quote'
+                          ? 'neutral'
+                          : 'confirmed'
+                    }`}
+                  >
                     {c.reviewState === 'ai_candidate' ? 'Pending review' : pretty(c.reviewState)}
                   </span>
                 </div>
                 <p className="small">
-                  Actor: {pretty(c.actor)} · {pretty(c.applicability)}
-                  {c.confidence === 'uncertain' ? ' · Uncertain interpretation' : ''}
+                  Actor: {pretty(c.actor)} · State: {pretty(c.applicability)}
+                  {c.proposedApplicability ? ` (proposed ${pretty(c.proposedApplicability)})` : ''}
+                  {c.accessPolicy ? ` · Access policy: ${pretty(c.accessPolicy)}` : ''}
+                  {c.confidence === 'uncertain' ? ' · Uncertain confidence' : ''}
                 </p>
                 {c.confidence === 'uncertain' && (
                   <p className="warning-text">
-                    Uncertain capability candidate — do not treat as established scope without confirmation.
+                    Uncertain capability candidate — stays conditional until human-approved.
                   </p>
                 )}
                 {c.constraint && <p>{c.constraint}</p>}
-                <Evidence p={p} spans={c.spans} onPick={select} />
-                {c.unverifiedQuote && <p className="warning-text">Unverified: {c.unverifiedQuote}</p>}
+                <Evidence
+                  p={p}
+                  spans={c.spans}
+                  hasAmbiguousEvidence={c.hasAmbiguousEvidence}
+                  evidenceStatus={c.evidenceStatus}
+                  unverifiedQuote={c.unverifiedQuote}
+                  onPick={select}
+                />
+                {needsDisambiguation && c.candidateSpans && (
+                  <RepeatedSpanPicker
+                    idPrefix={`cap-${capKey}`}
+                    p={p}
+                    spans={c.candidateSpans}
+                    selectedIndex={chosenIdx}
+                    onSelect={(idx, span) => {
+                      setCapSpanChoices((old) => ({ ...old, [capKey]: idx }));
+                      select(span);
+                    }}
+                  />
+                )}
+                <div className="toolbar">
+                  <button
+                    type="button"
+                    className={`button ${c.reviewState === 'human_verified' ? 'selected' : ''}`}
+                    aria-pressed={c.reviewState === 'human_verified'}
+                    disabled={!canApproveCap}
+                    onClick={() =>
+                      onReviewCapability(
+                        c.id,
+                        c.actor,
+                        'human_verified',
+                        chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : undefined
+                      )
+                    }
+                  >
+                    Approve capability
+                  </button>
+                  <button
+                    type="button"
+                    className={`button ${c.reviewState === 'rejected' ? 'selected' : ''}`}
+                    aria-pressed={c.reviewState === 'rejected'}
+                    onClick={() => onReviewCapability(c.id, c.actor, 'rejected')}
+                  >
+                    Reject capability
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -323,17 +501,31 @@ export function Review({
               ))}
             </div>
             <p className="small muted">
-              Pending requirement reviews: {pendingReqs}. Filters show engine-reported status, not final human approval.
+              Pending requirement reviews: {pendingReqs}. Approve or reject items individually after inspecting their quote and meaning.
             </p>
             {rows.map((r) => {
               const hasValidEvidence = r.spans.length > 0 && r.spans.every((s) => validSpan(p, s));
-              const canVerify = hasValidEvidence && r.reviewState !== 'unverified_quote';
+              const needsDisambiguation = Boolean(r.hasAmbiguousEvidence && r.candidateSpans?.length);
+              const chosenIdx = reqSpanChoices[r.id] ?? r.selectedSpanIndex;
+              const linkedCapRejected =
+                Boolean(r.capabilityId && r.polarity === 'positive') &&
+                p.capabilities.some(
+                  (c) =>
+                    c.id === r.capabilityId &&
+                    (c.actor === r.actor || c.actor === 'general' || r.owner === 'shared') &&
+                    c.reviewState === 'rejected'
+                );
+
+              const canVerify =
+                hasValidEvidence &&
+                r.reviewState !== 'unverified_quote' &&
+                r.evidenceStatus !== 'invalid_evidence' &&
+                r.evidenceStatus !== 'absent_evidence' &&
+                !linkedCapRejected &&
+                (!needsDisambiguation || chosenIdx !== undefined);
+
               const reviewable =
-                !r.supersededBy &&
-                !r.id.startsWith('req_missing_') &&
-                !r.id.startsWith('req_reply_') &&
-                !r.id.startsWith('req_manual_edit_') &&
-                !r.id.startsWith('req_excl_');
+                !r.supersededBy && (r.id.startsWith('req_exp_') || r.id.startsWith('req_vague_'));
 
               return (
                 <article className="requirement" key={r.id}>
@@ -347,27 +539,80 @@ export function Review({
                     {r.polarity === 'negative_constraint' ? 'Exclusion / constraint' : 'Positive item'} ·{' '}
                     {pretty(r.applicability)}
                   </p>
+                  {r.decisionId && (
+                    <p className="small">
+                      Decision binding: <code>{r.decisionId}</code>
+                      {r.selectedOptions?.length ? ` → ${r.selectedOptions.join(', ')}` : ''}
+                    </p>
+                  )}
                   <p className="small muted">{evidenceInterpretationLabel(p, r)}</p>
                   <p className="muted">{r.reason}</p>
-                  <Evidence p={p} spans={r.spans} onPick={select} />
-                  {r.unverifiedQuote && <p className="warning-text">Unverified: {r.unverifiedQuote}</p>}
+                  <Evidence
+                    p={p}
+                    spans={r.spans}
+                    hasAmbiguousEvidence={r.hasAmbiguousEvidence}
+                    evidenceStatus={r.evidenceStatus}
+                    unverifiedQuote={r.unverifiedQuote}
+                    onPick={select}
+                  />
+                  {needsDisambiguation && r.candidateSpans && reviewable && (
+                    <RepeatedSpanPicker
+                      idPrefix={`req-${r.id}`}
+                      p={p}
+                      spans={r.candidateSpans}
+                      selectedIndex={chosenIdx}
+                      onSelect={(idx, span) => {
+                        setReqSpanChoices((old) => ({ ...old, [r.id]: idx }));
+                        select(span);
+                      }}
+                    />
+                  )}
+                  {linkedCapRejected && reviewable && (
+                    <p className="warning-text">
+                      Linked capability is rejected; approve the capability first to verify this requirement.
+                    </p>
+                  )}
+                  {r.id.startsWith('req_confirm_cap_') && (
+                    <p className="small muted">
+                      Approve or reject the matching capability candidate in the Capabilities list.
+                    </p>
+                  )}
+                  {r.id.startsWith('req_excl_') && (
+                    <p className="small muted">
+                      Derived from the verified actor exclusion; reject the capability candidate to restore clarification.
+                    </p>
+                  )}
                   {reviewable && (
                     <div className="toolbar">
                       <button
                         type="button"
-                        className={`button ${r.reviewState === 'human_verified' && r.status === 'Confirmed' ? 'selected' : ''}`}
+                        className={`button ${
+                          r.reviewState === 'human_verified' && r.status === 'Confirmed' ? 'selected' : ''
+                        }`}
                         aria-pressed={r.reviewState === 'human_verified' && r.status === 'Confirmed'}
                         disabled={!canVerify}
-                        onClick={() => onOverride({ itemId: r.id, reviewState: 'human_verified', status: 'Confirmed' })}
+                        onClick={() =>
+                          onReviewRequirement(r.id, 'human_verified', {
+                            status: 'Confirmed',
+                            ...(chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : {}),
+                          })
+                        }
                       >
                         Verify meaning
                       </button>
                       <button
                         type="button"
-                        className={`button ${r.reviewState === 'human_verified' && r.status === 'Unclear' ? 'selected' : ''}`}
+                        className={`button ${
+                          r.reviewState === 'human_verified' && r.status === 'Unclear' ? 'selected' : ''
+                        }`}
                         aria-pressed={r.reviewState === 'human_verified' && r.status === 'Unclear'}
                         disabled={!canVerify}
-                        onClick={() => onOverride({ itemId: r.id, reviewState: 'human_verified', status: 'Unclear' })}
+                        onClick={() =>
+                          onReviewRequirement(r.id, 'human_verified', {
+                            status: 'Unclear',
+                            ...(chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : {}),
+                          })
+                        }
                       >
                         Mark unclear
                       </button>
@@ -375,7 +620,7 @@ export function Review({
                         type="button"
                         className={`button ${r.reviewState === 'rejected' ? 'selected' : ''}`}
                         aria-pressed={r.reviewState === 'rejected'}
-                        onClick={() => onOverride({ itemId: r.id, reviewState: 'rejected' })}
+                        onClick={() => onReviewRequirement(r.id, 'rejected')}
                       >
                         Reject
                       </button>
@@ -467,6 +712,7 @@ export function ScopeLens({
   setSelections: (s: ScopeLensSelection) => void;
   onNext: () => void;
 }) {
+  const [invalidationNotice, setInvalidationNotice] = useState<string[]>([]);
   const reconciled = reconcileScopeLensState(p, selections);
   const activeSelections = reconciled.selections;
 
@@ -485,7 +731,14 @@ export function ScopeLens({
           The local engine could not evaluate this scenario. No simulated result is available. Clear the scenario and retry; if this persists, report it to the engine owner.
         </Notice>
         <div className="toolbar">
-          <button type="button" className="button" onClick={() => setSelections({})}>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setSelections({});
+              setInvalidationNotice([]);
+            }}
+          >
             Clear all simulations
           </button>
           <button type="button" className="button" onClick={onNext}>
@@ -503,8 +756,6 @@ export function ScopeLens({
       diff.addedQuestions.length > 0 ||
       diff.suppressedQuestionIds.length > 0);
 
-  // Use canonical engine active decisions from reconcileScopeLensState (NOT diff.addedQuestions alone),
-  // plus any option-bearing decision surfaced in diff.addedQuestions.
   const extraFromQuestions = diff.addedQuestions
     .flatMap((q) => (q.decisionId ? [getDecisionNode(q.decisionId)] : []))
     .filter(
@@ -521,6 +772,7 @@ export function ScopeLens({
     if (options.length) rawNext[id] = options;
     else delete rawNext[id];
     const nextReconciled = reconcileScopeLensState(p, rawNext);
+    setInvalidationNotice(nextReconciled.clearedReasons);
     setSelections(nextReconciled.selections);
   }
 
@@ -532,6 +784,12 @@ export function ScopeLens({
         subtitle="Compare how different decisions might change the work. Nothing here records a client decision."
       />
       <Notice kind="warning">{diff.bannerText}</Notice>
+      {invalidationNotice.length > 0 && (
+        <Notice>
+          <strong>Invalidated child selections cleared:</strong>
+          <List values={invalidationNotice} />
+        </Notice>
+      )}
       {unexpectedBaselineDiff && (
         <Notice kind="warning">
           The engine reports changes with no hypothetical choices selected. These diagnostic results require engine-owner verification; do not interpret them as a scenario outcome.
@@ -539,7 +797,7 @@ export function ScopeLens({
       )}
       {!ENGINE_RELEASE_VERIFIED && (
         <p className="small warning-text">
-          Preview: engine ScopeLensDiff does not yet expose authoritative applicable-decision metadata; UI control visibility is derived via canonical engine graph traversal.
+          ScopeLens awaits Siddharth&apos;s final engine-owned `ScopeLensDiff` applicability &amp; reconciliation API; current controls derive applicability via `isItemConfirmedInScope` + `resolveActiveDecisionGraph`.
         </p>
       )}
       <div className="split">
@@ -549,7 +807,10 @@ export function ScopeLens({
               type="button"
               className="button"
               disabled={selectionCount === 0}
-              onClick={() => setSelections({})}
+              onClick={() => {
+                setSelections({});
+                setInvalidationNotice([]);
+              }}
             >
               Clear all simulations
             </button>
@@ -622,6 +883,7 @@ export function Questions({
   const [text, setText] = useState('');
   const [questionId, setQuestionId] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [acceptedAsSufficient, setAcceptedAsSufficient] = useState(false);
   const [sourceNote, setSourceNote] = useState('');
   const [reviewed, setReviewed] = useState(false);
   const [tone, setTone] = useState<'chat' | 'email'>('chat');
@@ -631,11 +893,14 @@ export function Questions({
     if (questionId && !question) {
       setQuestionId('');
       setSelected([]);
+      setAcceptedAsSufficient(false);
       setReviewed(false);
     }
   }, [questionId, question]);
 
   const node = question?.decisionId ? getDecisionNode(question.decisionId) : undefined;
+  const includesOther = selected.includes('other');
+  const includesUndecided = selected.includes('undecided');
   const openEndedChosen = selected.some((s) => {
     const opt = node?.options?.find((o) => o.id === s);
     return !!opt?.isOpenEnded || s === 'other' || s === 'undecided';
@@ -663,27 +928,25 @@ export function Questions({
   function changeQuestion(id: string) {
     setQuestionId(id);
     setSelected([]);
+    setAcceptedAsSufficient(false);
     setReviewed(false);
   }
 
   function submit() {
     if (!canRecord) return;
-    // Open-ended selections ("Other" / "Undecided") must NOT suppress the question or falsely mark the decision Confirmed.
-    const resolvesDecision = Boolean(node && !openEndedChosen && selected.length > 0);
-    const provenanceNote =
-      node && openEndedChosen
-        ? `${sourceNote.trim()} (${pretty(node.field)}: ${selected.map((s) => node.options?.find((o) => o.id === s)?.label ?? s).join(', ')} — unresolved)`
-        : sourceNote.trim();
+    const replyPayload: RecordedReply = {
+      id: crypto.randomUUID(),
+      text,
+      sourceNote: sourceNote.trim(),
+      timestamp: new Date().toISOString(),
+      ...(node ? { decisionId: node.id } : {}),
+      ...(selected.length ? { selectedOptions: selected } : {}),
+      ...(includesOther && !includesUndecided && acceptedAsSufficient
+        ? { acceptedAsSufficient: true }
+        : {}),
+    };
 
-    if (
-      onReply({
-        id: crypto.randomUUID(),
-        text,
-        sourceNote: provenanceNote,
-        timestamp: new Date().toISOString(),
-        ...(resolvesDecision && node ? { decisionId: node.id, selectedOptions: selected } : {}),
-      })
-    ) {
+    if (onReply(replyPayload)) {
       setText('');
       setSourceNote('');
       changeQuestion('');
@@ -697,11 +960,6 @@ export function Questions({
         title="Ask what matters."
         subtitle="Use the engine-ranked questions. Record real client replies, not assumptions or simulations."
       />
-      {!ENGINE_RELEASE_VERIFIED && (
-        <Notice kind="warning">
-          Engine preview. Structured reply validation and preservation of all review decisions still require the owner&apos;s fixes. Selecting &ldquo;Other&rdquo; or &ldquo;Undecided&rdquo; records the reply locally without marking that decision resolved.
-        </Notice>
-      )}
       <div className="split">
         <div className="stack">
           <Panel title="Known blockers">
@@ -750,7 +1008,7 @@ export function Questions({
               </article>
             ))}
             {!p.questions.length && (
-              <p>No open questions reported by this engine snapshot. Human review remains required.</p>
+              <p>No open questions reported by the deterministic engine. Human review remains required.</p>
             )}
           </Panel>
         </div>
@@ -776,15 +1034,36 @@ export function Questions({
                 values={selected}
                 onChange={(v) => {
                   setSelected(v);
+                  if (!v.includes('other') || v.includes('undecided')) {
+                    setAcceptedAsSufficient(false);
+                  }
                   setReviewed(false);
                 }}
                 openEndedNotice={
-                  openEndedChosen && !incompatible
-                    ? 'Other / Undecided keeps this decision unresolved and keeps the question open while preserving the client reply.'
-                    : undefined
+                  includesUndecided && !incompatible
+                    ? 'Undecided keeps this decision Unclear and leaves the question open.'
+                    : includesOther && !incompatible
+                      ? 'Other stays unresolved unless you enter concrete details and explicitly mark it sufficient below.'
+                      : undefined
                 }
               />
             ) : null}
+            {includesOther && !includesUndecided && !incompatible && (
+              <label className="checkline">
+                <input
+                  type="checkbox"
+                  checked={acceptedAsSufficient}
+                  disabled={!text.trim()}
+                  onChange={(e) => {
+                    setAcceptedAsSufficient(e.target.checked);
+                    setReviewed(false);
+                  }}
+                />
+                <span>
+                  Accept this custom &ldquo;Other&rdquo; reply as sufficient to resolve this decision
+                </span>
+              </label>
+            )}
             {incompatible && (
               <Notice kind="error">
                 The chosen options are incompatible and cannot be recorded together.
@@ -880,7 +1159,10 @@ export function Questions({
                 </p>
                 <p className="source-text">{r.text}</p>
                 {r.selectedOptions?.length && (
-                  <p className="small">Options: {r.selectedOptions.join(', ')}</p>
+                  <p className="small">
+                    Options: {r.selectedOptions.join(', ')}
+                    {r.acceptedAsSufficient ? ' · Accepted as sufficient' : ''}
+                  </p>
                 )}
               </article>
             ))}
@@ -899,7 +1181,7 @@ export function Questions({
 const fields: [EditableBriefField, string][] = [
   ['projectGoal', 'Project goal'],
   ['deliverablesScope', 'Deliverables scope'],
-  ['confirmedFeatures', 'Features (engine-reported)'],
+  ['confirmedFeatures', 'Confirmed features'],
   ['timelineAndDeadline', 'Timeline and deadline'],
   ['contentAndAssets', 'Content and assets'],
   ['constraintsAndExclusions', 'Constraints and exclusions'],
@@ -911,15 +1193,26 @@ function BriefField({
   name,
   label,
   p,
+  verifiedBaseline,
   onEdit,
 }: {
   name: EditableBriefField;
   label: string;
   p: ProjectState;
-  onEdit: (k: EditableBriefField, v: string) => boolean;
+  verifiedBaseline: string;
+  onEdit: (
+    k: EditableBriefField,
+    v: string,
+    editKind?: 'wording_edit' | 'unverified_fact'
+  ) => boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const hasVerifiedBase = verifiedBaseline !== TO_BE_CONFIRMED;
+  const existingRecord = p.manualEditRecords?.[name];
+  const [editKind, setEditKind] = useState<'wording_edit' | 'unverified_fact'>(
+    existingRecord?.editKind ?? (hasVerifiedBase ? 'wording_edit' : 'unverified_fact')
+  );
 
   return (
     <article className="requirement">
@@ -930,6 +1223,9 @@ function BriefField({
           className="link-button"
           onClick={() => {
             setDraft(p.draftBrief[name]);
+            setEditKind(
+              existingRecord?.editKind ?? (hasVerifiedBase ? 'wording_edit' : 'unverified_fact')
+            );
             setEditing(!editing);
           }}
         >
@@ -938,8 +1234,21 @@ function BriefField({
       </div>
       {editing ? (
         <>
+          <label className="small" htmlFor={`edit-kind-${name}`}>
+            Edit classification
+          </label>
+          <select
+            id={`edit-kind-${name}`}
+            value={editKind}
+            onChange={(e) =>
+              setEditKind(e.target.value === 'wording_edit' ? 'wording_edit' : 'unverified_fact')
+            }
+          >
+            <option value="wording_edit">Wording edit (rephrases verified scope)</option>
+            <option value="unverified_fact">Unverified factual addition (no client evidence)</option>
+          </select>
           <label className="small" htmlFor={`edit-${name}`}>
-            Draft wording (not new verified evidence)
+            Draft wording (marked unverified in exports)
           </label>
           <textarea
             id={`edit-${name}`}
@@ -951,7 +1260,7 @@ function BriefField({
             type="button"
             className="button"
             onClick={() => {
-              if (onEdit(name, draft)) setEditing(false);
+              if (onEdit(name, draft, editKind)) setEditing(false);
             }}
           >
             Save unverified edit
@@ -960,9 +1269,14 @@ function BriefField({
       ) : (
         <p className="preserve">{p.draftBrief[name]}</p>
       )}
-      {p.manualBriefEdits[name] !== undefined && (
+      {existingRecord && (
         <p className="warning-text">
-          User-edited / unverified.{' '}
+          {existingRecord.editKind === 'wording_edit'
+            ? 'User-edited wording (unverified)'
+            : 'Unverified manual factual edit (no client evidence)'}
+          {existingRecord.baseVerifiedValue
+            ? ` · Verified baseline: ${existingRecord.baseVerifiedValue}`
+            : ' · Verified baseline: To be confirmed'}{' '}
           <button type="button" className="link-button" onClick={() => onEdit(name, '')}>
             Remove edit
           </button>
@@ -978,17 +1292,24 @@ export function Brief({
   mode,
 }: {
   p: ProjectState;
-  onEdit: (k: EditableBriefField, v: string) => boolean;
+  onEdit: (
+    k: EditableBriefField,
+    v: string,
+    editKind?: 'wording_edit' | 'unverified_fact'
+  ) => boolean;
   mode: string;
 }) {
   const lists = getSeparatedBriefLists(p.requirements);
+  const verifiedBase = buildVerifiedBaseBrief(p.requirements);
   const [format, setFormat] = useState<'plain' | 'markdown'>('markdown');
   const pendingReqCount = p.requirements.filter(
-    (r) => r.reviewState === 'ai_candidate' && r.status === 'Confirmed'
+    (r) =>
+      r.reviewState === 'ai_candidate' &&
+      (r.status === 'Confirmed' || r.id.startsWith('req_confirm_cap_'))
   ).length;
   const pendingCapCount = p.capabilities.filter((c) => c.reviewState === 'ai_candidate').length;
   const unresolvedConflictCount = p.conflicts.filter((c) => !c.resolved).length;
-  const manualEditCount = Object.keys(p.manualBriefEdits).length;
+  const manualEditCount = Object.keys(p.manualEditRecords ?? p.manualBriefEdits).length;
 
   const canExport =
     ENGINE_RELEASE_VERIFIED &&
@@ -1001,43 +1322,45 @@ export function Brief({
       <Heading
         eyebrow="05 / BRIEF & CHECKLIST"
         title="A brief you can review."
-        subtitle="Builder tasks, client dependencies and exclusions stay separate."
+        subtitle="Only human-verified, source-backed builder deliverables enter the checklist. Client dependencies and exclusions stay separate."
       />
       <Notice kind="warning">
         <strong>
-          {canExport ? 'Reviewed draft — client sign-off still required.' : 'Diagnostic preview — not an approved brief.'}
+          {canExport ? 'Reviewed draft — client sign-off still required.' : 'Brief preview — export gated pending integrated release.'}
         </strong>{' '}
         {!ENGINE_RELEASE_VERIFIED
-          ? 'The older engine may put pending candidates into the confirmed lists and omit edit warnings in exports. Raw engine output is displayed below for integration testing; final brief export is disabled.'
+          ? 'ENGINE_RELEASE_VERIFIED remains false until Siddharth’s final ScopeLens reconciliation API and integrated team acceptance pass.'
           : !canExport
-            ? 'Resolve all pending AI reviews and conflicts first.'
+            ? 'Complete all pending AI capability/requirement reviews and resolve conflicts before exporting.'
             : ''}{' '}
         {mode === 'fixture' ? 'This session uses an offline fixture.' : ''}
       </Notice>
       <div className="split">
         <Panel title="Draft fields">
           {fields.map(([name, label]) => (
-            <BriefField key={name} name={name} label={label} p={p} onEdit={onEdit} />
+            <BriefField
+              key={name}
+              name={name}
+              label={label}
+              p={p}
+              verifiedBaseline={String(verifiedBase[name])}
+              onEdit={onEdit}
+            />
           ))}
         </Panel>
         <div className="stack">
-          <Panel title="Builder checklist · engine output">
-            {lists.deliverablesChecklist.map((i) => {
-              const sourceItem = p.requirements.find((r) => r.id === i.sourceItemId);
-              const pending = sourceItem?.reviewState === 'ai_candidate';
-              return (
-                <div className="checklist-row" key={i.id}>
-                  <span aria-hidden="true">□</span>
-                  <span>
-                    {i.label}
-                    <small>
-                      {pretty(i.actor)} · {i.sourceItemId}
-                      {pending ? ' · Pending human review' : ''}
-                    </small>
-                  </span>
-                </div>
-              );
-            })}
+          <Panel title="Confirmed deliverables checklist (builder tasks)">
+            {lists.deliverablesChecklist.map((i) => (
+              <div className="checklist-row" key={i.id}>
+                <span aria-hidden="true">□</span>
+                <span>
+                  {i.label}
+                  <small>
+                    {pretty(i.actor)} · {i.sourceItemId} · Verified
+                  </small>
+                </span>
+              </div>
+            ))}
             {!lists.deliverablesChecklist.length && <p>To be confirmed</p>}
           </Panel>
           <Panel title="Constraints and exclusions">
@@ -1063,8 +1386,8 @@ export function Brief({
             <CopyBox label="Copy reviewed brief" text={formatBriefForCopy(p, format)} disabled={!canExport} />
             <p className="small muted">
               {canExport
-                ? 'Export includes engine-generated review context.'
-                : 'Export requires the corrected engine and completed human review.'}
+                ? 'Export includes engine-generated provenance warnings for any manual edits.'
+                : 'Export unlocks after coordinated team release approval and completed human review.'}
             </p>
           </Panel>
         </div>
@@ -1072,6 +1395,19 @@ export function Brief({
     </>
   );
 }
+
+type ManualItemDraft = ManualExplicitItemInput & { decisionOptionId?: string };
+
+const MANUAL_FIELD_OPTIONS = [
+  'project_goal',
+  'deliverables_scope',
+  'catalog_scope',
+  'contact_form',
+  'booking_capability',
+  'client_logo_asset',
+  'target_deadline_raw',
+  'customer_accounts_exclusion',
+] as const;
 
 export function Manual({
   request,
@@ -1081,42 +1417,65 @@ export function Manual({
 }: {
   request: string;
   setRequest: (s: string) => void;
-  onStart: (items: ManualSelection[]) => void;
+  onStart: (items: ManualSelection[], manualItems: ManualExplicitItemInput[]) => void;
   disabled: boolean;
 }) {
   const [items, setItems] = useState<ManualSelection[]>([]);
+  const [manualItems, setManualItems] = useState<ManualItemDraft[]>([]);
 
-  function update(i: number, patch: Partial<ManualSelection>) {
+  function updateCap(i: number, patch: Partial<ManualSelection>) {
     setItems((old) => old.map((s, j) => (i === j ? { ...s, ...patch } : s)));
+  }
+
+  function updateManualItem(i: number, patch: Partial<ManualItemDraft>) {
+    setManualItems((old) => old.map((m, j) => (i === j ? { ...m, ...patch } : m)));
   }
 
   const duplicates = new Set(items.map((s) => `${s.id}-${s.actor}`)).size !== items.length;
   const byteLength = getMapRequestBodyBytes(request);
+  const manualItemsValid = manualItems.every(
+    (m) => m.field.trim().length > 0 && m.value.trim().length > 0
+  );
   const valid =
     Boolean(request.trim()) &&
     request.length <= MAX_REQUEST_CODE_UNITS &&
     byteLength <= MAX_REQUEST_BODY_BYTES &&
-    items.every((s) => s.quote.trim().length > 0 && request.includes(s.quote)) &&
+    manualItemsValid &&
     !duplicates;
+
+  function submitManual() {
+    if (!valid || disabled) return;
+    const cleanedItems: ManualExplicitItemInput[] = manualItems.map((m) => ({
+      field: m.field.trim(),
+      value: m.value.trim(),
+      polarity: m.polarity,
+      owner: m.owner,
+      actor: m.actor,
+      ...(m.capabilityId ? { capabilityId: m.capabilityId } : {}),
+      ...(m.quote ? { quote: m.quote } : {}),
+      ...(m.reason?.trim() ? { reason: m.reason.trim() } : {}),
+      ...(m.decisionId ? { decisionId: m.decisionId } : {}),
+      ...(m.decisionId && m.decisionOptionId ? { selectedOptions: [m.decisionOptionId] } : {}),
+    }));
+    onStart(items, cleanedItems);
+  }
 
   return (
     <>
       <Heading
         eyebrow="06 / MANUAL MODE"
         title="Scope it yourself."
-        subtitle="Choose only the capabilities actually supported by the client request. Zero external AI calls or consent required."
+        subtitle="Build capabilities and explicit requirements offline for any client request. Zero external AI calls or consent required."
       />
-      {!ENGINE_RELEASE_VERIFIED && (
-        <Notice kind="warning">
-          The existing manual mapper does not yet support positive explicit requirements, owner selection, or unverified-quote preservation. This runs locally as a review preview; final export remains gated until the engine is updated.
-        </Notice>
-      )}
+      <Notice>
+        <strong>Offline Manual Mode:</strong> Items with an exact verbatim quotation enter Review Audit for your verification. Items without a quotation or with a non-matching quotation remain clearly flagged as unverified (`absent_evidence` / `invalid_evidence`) and cannot enter confirmed scope.
+      </Notice>
       <div className="split">
         <Panel title="Client request">
           <label htmlFor="manual-request">Original text to analyze</label>
           <textarea
             id="manual-request"
-            rows={9}
+            rows={10}
             maxLength={MAX_REQUEST_CODE_UNITS}
             disabled={disabled}
             value={request}
@@ -1128,114 +1487,344 @@ export function Manual({
             {byteLength > MAX_REQUEST_BODY_BYTES ? ` (${byteLength.toLocaleString()} bytes — over limit)` : ''}
           </p>
         </Panel>
-        <Panel title="Capability selections">
-          {items.map((s, i) => {
-            const hasExactQuote = s.quote.trim().length > 0 && request.includes(s.quote);
-            const repeated =
-              hasExactQuote && request.indexOf(s.quote) !== request.lastIndexOf(s.quote);
-            return (
-              <article className="requirement" key={i}>
-                <div className="item-heading">
-                  <strong>Selection {i + 1}</strong>
-                  <button
-                    type="button"
-                    className="link-button"
-                    onClick={() => setItems((old) => old.filter((_, j) => j !== i))}
+
+        <div className="stack">
+          <Panel title="Capability selections">
+            {items.map((s, i) => {
+              const quoteTrimmed = s.quote.trim();
+              const hasExactQuote = quoteTrimmed.length > 0 && request.includes(s.quote);
+              const repeated =
+                hasExactQuote && request.indexOf(s.quote) !== request.lastIndexOf(s.quote);
+              return (
+                <article className="requirement" key={i}>
+                  <div className="item-heading">
+                    <strong>Capability {i + 1}</strong>
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => setItems((old) => old.filter((_, j) => j !== i))}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <label htmlFor={`mod-${i}`}>Capability</label>
+                  <select
+                    id={`mod-${i}`}
+                    value={s.id}
+                    onChange={(e) => {
+                      const nextId = e.target.value as CapabilityId;
+                      updateCap(i, {
+                        id: nextId,
+                        ...(nextId !== 'access' ? { accessPolicy: undefined } : {}),
+                      });
+                    }}
                   >
-                    Remove
-                  </button>
-                </div>
-                <label htmlFor={`mod-${i}`}>Capability</label>
-                <select
-                  id={`mod-${i}`}
-                  value={s.id}
-                  onChange={(e) => update(i, { id: e.target.value as CapabilityId })}
-                >
-                  {REGISTRY.capabilities.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <label htmlFor={`actor-${i}`}>Actor</label>
-                <select
-                  id={`actor-${i}`}
-                  value={s.actor}
-                  onChange={(e) => update(i, { actor: e.target.value as ActorType })}
-                >
-                  {actors.map((a) => (
-                    <option key={a} value={a}>
-                      {pretty(a)}
-                    </option>
-                  ))}
-                </select>
-                <label className="checkline">
-                  <input
-                    type="checkbox"
-                    checked={s.excluded}
-                    onChange={(e) => update(i, { excluded: e.target.checked })}
-                  />
-                  <span>Explicitly excluded for this actor</span>
-                </label>
-                <p className="small muted">
-                  Only select this for an explicit prohibition; optional or not required is not the same as prohibited.
-                </p>
-                <label htmlFor={`quote-${i}`}>Exact source quotation</label>
-                <textarea
-                  id={`quote-${i}`}
-                  rows={2}
-                  value={s.quote}
-                  onChange={(e) => update(i, { quote: e.target.value })}
-                />
-                {!hasExactQuote && (
-                  <p className="warning-text">Enter an exact nonempty quotation from the request.</p>
-                )}
-                {repeated && (
-                  <p className="warning-text">
-                    This quotation occurs more than once. Include more surrounding text to identify its intended source.
+                    {REGISTRY.capabilities.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor={`actor-${i}`}>Actor</label>
+                  <select
+                    id={`actor-${i}`}
+                    value={s.actor}
+                    onChange={(e) => updateCap(i, { actor: e.target.value as ActorType })}
+                  >
+                    {actors.map((a) => (
+                      <option key={a} value={a}>
+                        {pretty(a)}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor={`conf-${i}`}>Confidence</label>
+                  <select
+                    id={`conf-${i}`}
+                    value={s.confidence}
+                    onChange={(e) =>
+                      updateCap(i, { confidence: e.target.value === 'uncertain' ? 'uncertain' : 'high' })
+                    }
+                  >
+                    <option value="high">High (supported by source)</option>
+                    <option value="uncertain">Uncertain (needs confirmation)</option>
+                  </select>
+                  {s.id === 'access' && (
+                    <>
+                      <label htmlFor={`policy-${i}`}>Access policy</label>
+                      <select
+                        id={`policy-${i}`}
+                        value={s.accessPolicy ?? ''}
+                        onChange={(e) =>
+                          updateCap(i, {
+                            accessPolicy: (e.target.value || undefined) as AccessPolicy | undefined,
+                          })
+                        }
+                      >
+                        <option value="">Default</option>
+                        {accessPolicies.map((pol) => (
+                          <option key={pol} value={pol}>
+                            {pretty(pol)}
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+                  <label className="checkline">
+                    <input
+                      type="checkbox"
+                      checked={s.excluded}
+                      onChange={(e) =>
+                        updateCap(i, {
+                          excluded: e.target.checked,
+                          ...(s.id === 'access' && e.target.checked && !s.accessPolicy
+                            ? { accessPolicy: 'prohibited' }
+                            : {}),
+                        })
+                      }
+                    />
+                    <span>Explicitly excluded for this actor</span>
+                  </label>
+                  <p className="small muted">
+                    Only mark excluded for a genuine prohibition; use access policy &ldquo;Non mandatory&rdquo; when accounts are optional/unneeded.
                   </p>
-                )}
-              </article>
-            );
-          })}
-          <button
-            type="button"
-            className="button"
-            disabled={disabled}
-            onClick={() =>
-              setItems((old) => [
-                ...old,
-                {
-                  id: REGISTRY.capabilities[0].id,
-                  actor: REGISTRY.capabilities[0].defaultActor,
-                  excluded: false,
-                  quote: '',
-                },
-              ])
-            }
-          >
-            + Add capability
-          </button>
-          <p className="small muted">
-            You can evaluate without selections for a baseline gap analysis. Add capabilities only when supported by the source.
-          </p>
-          {duplicates && (
-            <Notice kind="error">
-              A capability and actor combination is repeated. Remove the duplicate or choose a different actor.
-            </Notice>
-          )}
-          {!request.trim() && (
-            <p className="warning-text">Enter a client request before evaluating locally.</p>
-          )}
-          <button
-            type="button"
-            className="primary"
-            disabled={!valid || disabled}
-            onClick={() => onStart(items)}
-          >
-            Evaluate locally →
-          </button>
-        </Panel>
+                  <label htmlFor={`quote-${i}`}>Source quotation (verbatim from request)</label>
+                  <textarea
+                    id={`quote-${i}`}
+                    rows={2}
+                    value={s.quote}
+                    onChange={(e) => updateCap(i, { quote: e.target.value })}
+                    placeholder="Paste exact phrase from the request, or leave blank if unquoted."
+                  />
+                  {!quoteTrimmed ? (
+                    <p className="small muted">
+                      No quote entered — engine will keep this capability conditional (`absent_evidence`).
+                    </p>
+                  ) : !hasExactQuote ? (
+                    <p className="warning-text">
+                      Quote not found verbatim in request — engine will flag `invalid_evidence` (`unverified_quote`).
+                    </p>
+                  ) : repeated ? (
+                    <p className="warning-text">
+                      This quotation occurs multiple times; you can select the exact occurrence in Review Audit.
+                    </p>
+                  ) : (
+                    <p className="small muted">Exact source match verified.</p>
+                  )}
+                </article>
+              );
+            })}
+            <button
+              type="button"
+              className="button"
+              disabled={disabled}
+              onClick={() =>
+                setItems((old) => [
+                  ...old,
+                  {
+                    id: REGISTRY.capabilities[0].id,
+                    actor: REGISTRY.capabilities[0].defaultActor,
+                    excluded: false,
+                    quote: '',
+                    confidence: 'high',
+                  },
+                ])
+              }
+            >
+              + Add capability
+            </button>
+            {duplicates && (
+              <Notice kind="error">
+                A capability and actor combination is repeated. Remove the duplicate or choose a different actor.
+              </Notice>
+            )}
+          </Panel>
+
+          <Panel title="Explicit requirements & constraints">
+            {manualItems.map((m, i) => {
+              const quoteTrimmed = (m.quote ?? '').trim();
+              const hasExactQuote = quoteTrimmed.length > 0 && request.includes(m.quote ?? '');
+              const decNode = m.decisionId ? getDecisionNode(m.decisionId) : undefined;
+              return (
+                <article className="requirement" key={i}>
+                  <div className="item-heading">
+                    <strong>Requirement {i + 1}</strong>
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => setManualItems((old) => old.filter((_, j) => j !== i))}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <label htmlFor={`m-field-${i}`}>Field key</label>
+                  <input
+                    id={`m-field-${i}`}
+                    list={`manual-fields-${i}`}
+                    value={m.field}
+                    onChange={(e) => updateManualItem(i, { field: e.target.value })}
+                    placeholder="e.g. deliverables_scope, client_logo_asset, project_goal"
+                  />
+                  <datalist id={`manual-fields-${i}`}>
+                    {MANUAL_FIELD_OPTIONS.map((f) => (
+                      <option key={f} value={f} />
+                    ))}
+                  </datalist>
+                  <label htmlFor={`m-val-${i}`}>Requirement / constraint value</label>
+                  <input
+                    id={`m-val-${i}`}
+                    value={m.value}
+                    onChange={(e) => updateManualItem(i, { value: e.target.value })}
+                    placeholder="e.g. 4-page bakery website, Client supplies photos, No online payments"
+                  />
+                  <label htmlFor={`m-pol-${i}`}>Polarity</label>
+                  <select
+                    id={`m-pol-${i}`}
+                    value={m.polarity}
+                    onChange={(e) => updateManualItem(i, { polarity: e.target.value as Polarity })}
+                  >
+                    <option value="positive">Positive requirement / dependency</option>
+                    <option value="negative_constraint">Negative constraint / exclusion</option>
+                  </select>
+                  <label htmlFor={`m-owner-${i}`}>Owner</label>
+                  <select
+                    id={`m-owner-${i}`}
+                    value={m.owner}
+                    onChange={(e) => updateManualItem(i, { owner: e.target.value as OwnerRole })}
+                  >
+                    {owners.map((o) => (
+                      <option key={o} value={o}>
+                        {pretty(o)}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor={`m-actor-${i}`}>Actor</label>
+                  <select
+                    id={`m-actor-${i}`}
+                    value={m.actor}
+                    onChange={(e) => updateManualItem(i, { actor: e.target.value as ActorType })}
+                  >
+                    {actors.map((a) => (
+                      <option key={a} value={a}>
+                        {pretty(a)}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor={`m-cap-${i}`}>Linked capability (optional)</label>
+                  <select
+                    id={`m-cap-${i}`}
+                    value={m.capabilityId ?? ''}
+                    onChange={(e) =>
+                      updateManualItem(i, {
+                        capabilityId: (e.target.value || undefined) as CapabilityId | undefined,
+                      })
+                    }
+                  >
+                    <option value="">None</option>
+                    {REGISTRY.capabilities.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor={`m-dec-${i}`}>Decision binding (optional)</label>
+                  <select
+                    id={`m-dec-${i}`}
+                    value={m.decisionId ?? ''}
+                    onChange={(e) =>
+                      updateManualItem(i, {
+                        decisionId: e.target.value || undefined,
+                        decisionOptionId: undefined,
+                      })
+                    }
+                  >
+                    <option value="">None</option>
+                    {REGISTRY.decisions.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.field} ({d.id})
+                      </option>
+                    ))}
+                  </select>
+                  {decNode?.options?.length ? (
+                    <>
+                      <label htmlFor={`m-opt-${i}`}>Selected decision option (optional)</label>
+                      <select
+                        id={`m-opt-${i}`}
+                        value={m.decisionOptionId ?? ''}
+                        onChange={(e) =>
+                          updateManualItem(i, { decisionOptionId: e.target.value || undefined })
+                        }
+                      >
+                        <option value="">None</option>
+                        {decNode.options
+                          .filter((o) => !o.isOpenEnded)
+                          .map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {o.label}
+                            </option>
+                          ))}
+                      </select>
+                    </>
+                  ) : null}
+                  <label htmlFor={`m-quote-${i}`}>Source quotation (verbatim from request)</label>
+                  <textarea
+                    id={`m-quote-${i}`}
+                    rows={2}
+                    value={m.quote ?? ''}
+                    onChange={(e) => updateManualItem(i, { quote: e.target.value })}
+                    placeholder="Paste exact phrase from the request, or leave blank for unverified manual item."
+                  />
+                  {!quoteTrimmed ? (
+                    <p className="small muted">
+                      No quote entered — engine marks this `user_edited_unverified` (`absent_evidence`).
+                    </p>
+                  ) : !hasExactQuote ? (
+                    <p className="warning-text">
+                      Quote not found verbatim in request — engine flags `invalid_evidence` (`unverified_quote`).
+                    </p>
+                  ) : (
+                    <p className="small muted">Exact source match verified.</p>
+                  )}
+                </article>
+              );
+            })}
+            <button
+              type="button"
+              className="button"
+              disabled={disabled}
+              onClick={() =>
+                setManualItems((old) => [
+                  ...old,
+                  {
+                    field: 'deliverables_scope',
+                    value: '',
+                    polarity: 'positive',
+                    owner: 'builder',
+                    actor: 'customer',
+                    quote: '',
+                  },
+                ])
+              }
+            >
+              + Add explicit requirement
+            </button>
+            {!manualItemsValid && (
+              <p className="warning-text">
+                Every added explicit requirement needs a field key and value.
+              </p>
+            )}
+            {!request.trim() && (
+              <p className="warning-text">Enter a client request before evaluating locally.</p>
+            )}
+            <button
+              type="button"
+              className="primary"
+              disabled={!valid || disabled}
+              onClick={submitManual}
+            >
+              Evaluate locally →
+            </button>
+          </Panel>
+        </div>
       </div>
     </>
   );
