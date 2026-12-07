@@ -12,6 +12,7 @@
 .copy-box textarea { min-width:0; }
 .notice code { font-size:0.9em; background:rgba(25,26,35,.07); padding:1px 5px; border-radius:4px; }
 .notice a { font-weight:650; text-underline-offset:3px; }
+.button.selected:disabled, button.selected:disabled { background:#e9e9ed; color:#777; border-color:#a1a1aa; }
 .source-text:focus { outline:3px solid #285aa2; outline-offset:3px; }
 .source-text mark { scroll-margin:24px; }
 .tag.neutral { background:#eeeef1; color:#474953; }
