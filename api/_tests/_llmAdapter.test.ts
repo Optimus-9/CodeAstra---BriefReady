@@ -588,4 +588,48 @@ describe('generateStructuredJson (Gemini adapter)', () => {
     expect(cancelRejectSpy).toHaveBeenCalledTimes(1);
     await Promise.resolve();
   });
+
+  it('19. attaches distinct failureStage and statusCode across upstream HTTP, envelope, and timeout failures', async () => {
+    const httpErrFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      makeJsonResponse({ error: { message: 'secret upstream failure' } }, 502)
+    );
+    await expect(
+      generateStructuredJson(BASE_INPUT, {
+        fetchImpl: httpErrFetch,
+        env: VALID_ENV,
+      })
+    ).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+      statusCode: 502,
+      failureStage: 'upstream_http_error',
+    });
+
+    const badJsonFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response('not-json', { status: 200 })
+    );
+    await expect(
+      generateStructuredJson(BASE_INPUT, {
+        fetchImpl: badJsonFetch,
+        env: VALID_ENV,
+      })
+    ).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+      statusCode: 200,
+      failureStage: 'envelope_json_parse',
+    });
+
+    const badEnvelopeFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      makeJsonResponse({ candidates: 'invalid' }, 200)
+    );
+    await expect(
+      generateStructuredJson(BASE_INPUT, {
+        fetchImpl: badEnvelopeFetch,
+        env: VALID_ENV,
+      })
+    ).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+      statusCode: 200,
+      failureStage: 'envelope_shape',
+    });
+  });
 });

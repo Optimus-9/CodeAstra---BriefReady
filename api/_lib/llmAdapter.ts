@@ -21,14 +21,47 @@ export type LlmAdapterErrorCode =
   | 'INVALID_MODEL_OUTPUT'
   | 'MODEL_BLOCKED';
 
+export type LlmFailureStage =
+  | 'configuration'
+  | 'fetch_timeout'
+  | 'fetch_network'
+  | 'upstream_rate_limit'
+  | 'upstream_http_error'
+  | 'response_timeout'
+  | 'response_network'
+  | 'envelope_json_parse'
+  | 'envelope_shape'
+  | 'prompt_blocked'
+  | 'candidate_validation'
+  | 'output_json_parse'
+  | 'schema_validation';
+
+export const LLM_FAILURE_STAGES: readonly LlmFailureStage[] = [
+  'configuration',
+  'fetch_timeout',
+  'fetch_network',
+  'upstream_rate_limit',
+  'upstream_http_error',
+  'response_timeout',
+  'response_network',
+  'envelope_json_parse',
+  'envelope_shape',
+  'prompt_blocked',
+  'candidate_validation',
+  'output_json_parse',
+  'schema_validation',
+];
+
 export interface LlmAdapterErrorOptions {
   statusCode?: number;
+  failureStage?: LlmFailureStage;
 }
 
 /** Sanitized, typed error thrown by the Gemini adapter. */
 export class LlmAdapterError extends Error {
   readonly code: LlmAdapterErrorCode;
   readonly statusCode?: number;
+  readonly failureStage?: LlmFailureStage;
 
   constructor(
     code: LlmAdapterErrorCode,
@@ -39,6 +72,7 @@ export class LlmAdapterError extends Error {
     this.name = 'LlmAdapterError';
     this.code = code;
     this.statusCode = options?.statusCode;
+    this.failureStage = options?.failureStage;
   }
 }
 
@@ -120,14 +154,16 @@ function readGeminiConfig(
   if (!apiKey || !model) {
     throw new LlmAdapterError(
       'CONFIGURATION_ERROR',
-      'Missing required Gemini configuration.'
+      'Missing required Gemini configuration.',
+      { failureStage: 'configuration' }
     );
   }
 
   if (model !== APPROVED_GEMINI_MODEL) {
     throw new LlmAdapterError(
       'CONFIGURATION_ERROR',
-      'Unsupported Gemini model configuration.'
+      'Unsupported Gemini model configuration.',
+      { failureStage: 'configuration' }
     );
   }
 
@@ -166,7 +202,8 @@ export async function generateStructuredJson(
   ) {
     throw new LlmAdapterError(
       'CONFIGURATION_ERROR',
-      'Invalid adapter input: system instruction and request text are required.'
+      'Invalid adapter input: system instruction and request text are required.',
+      { failureStage: 'configuration' }
     );
   }
 
@@ -181,7 +218,8 @@ export async function generateStructuredJson(
     timeoutId = setTimeout(() => {
       const timeoutErr = new LlmAdapterError(
         'TIMEOUT',
-        'The AI provider request timed out.'
+        'The AI provider request timed out.',
+        { failureStage: 'fetch_timeout' }
       );
       controller.abort(timeoutErr);
       reject(timeoutErr);
@@ -230,12 +268,14 @@ export async function generateStructuredJson(
       if (controller.signal.aborted || isTimeoutError(error)) {
         throw new LlmAdapterError(
           'TIMEOUT',
-          'The AI provider request timed out.'
+          'The AI provider request timed out.',
+          { failureStage: 'fetch_timeout' }
         );
       }
       throw new LlmAdapterError(
         'NETWORK_ERROR',
-        'Network error while contacting the AI provider.'
+        'Network error while contacting the AI provider.',
+        { failureStage: 'fetch_network' }
       );
     }
 
@@ -247,14 +287,14 @@ export async function generateStructuredJson(
         throw new LlmAdapterError(
           'RATE_LIMITED',
           'AI provider rate limit reached.',
-          { statusCode: 429 }
+          { statusCode: 429, failureStage: 'upstream_rate_limit' }
         );
       }
 
       throw new LlmAdapterError(
         'PROVIDER_ERROR',
         'AI provider returned an error response.',
-        { statusCode: response.status }
+        { statusCode: response.status, failureStage: 'upstream_http_error' }
       );
     }
 
@@ -263,17 +303,22 @@ export async function generateStructuredJson(
       rawBodyText = await raceWithTimeout(response.text(), timeoutPromise);
     } catch (error) {
       if (error instanceof LlmAdapterError) {
-        throw error;
+        throw new LlmAdapterError(error.code, error.message, {
+          statusCode: response.status,
+          failureStage: 'response_timeout',
+        });
       }
       if (controller.signal.aborted || isTimeoutError(error)) {
         throw new LlmAdapterError(
           'TIMEOUT',
-          'The AI provider response timed out.'
+          'The AI provider response timed out.',
+          { statusCode: response.status, failureStage: 'response_timeout' }
         );
       }
       throw new LlmAdapterError(
         'NETWORK_ERROR',
-        'Failed to read AI provider response.'
+        'Failed to read AI provider response.',
+        { statusCode: response.status, failureStage: 'response_network' }
       );
     }
 
@@ -283,14 +328,16 @@ export async function generateStructuredJson(
     } catch {
       throw new LlmAdapterError(
         'PROVIDER_ERROR',
-        'AI provider returned an invalid JSON envelope.'
+        'AI provider returned an invalid JSON envelope.',
+        { statusCode: response.status, failureStage: 'envelope_json_parse' }
       );
     }
 
     if (!isPlainObject(rawEnvelope)) {
       throw new LlmAdapterError(
         'PROVIDER_ERROR',
-        'AI provider returned a malformed response envelope.'
+        'AI provider returned a malformed response envelope.',
+        { statusCode: response.status, failureStage: 'envelope_shape' }
       );
     }
 
@@ -298,7 +345,8 @@ export async function generateStructuredJson(
       if (!isPlainObject(rawEnvelope.promptFeedback)) {
         throw new LlmAdapterError(
           'PROVIDER_ERROR',
-          'AI provider returned a malformed response envelope.'
+          'AI provider returned a malformed response envelope.',
+          { statusCode: response.status, failureStage: 'envelope_shape' }
         );
       }
       if (
@@ -307,7 +355,8 @@ export async function generateStructuredJson(
       ) {
         throw new LlmAdapterError(
           'MODEL_BLOCKED',
-          'The request was blocked by the AI provider.'
+          'The request was blocked by the AI provider.',
+          { statusCode: response.status, failureStage: 'prompt_blocked' }
         );
       }
     }
@@ -318,7 +367,8 @@ export async function generateStructuredJson(
     ) {
       throw new LlmAdapterError(
         'PROVIDER_ERROR',
-        'AI provider returned a malformed response envelope.'
+        'AI provider returned a malformed response envelope.',
+        { statusCode: response.status, failureStage: 'envelope_shape' }
       );
     }
 
@@ -326,7 +376,8 @@ export async function generateStructuredJson(
     if (!Array.isArray(candidates) || candidates.length === 0) {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI provider returned no completion candidates.'
+        'AI provider returned no completion candidates.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
@@ -334,7 +385,8 @@ export async function generateStructuredJson(
     if (!isPlainObject(candidate)) {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI provider returned a malformed completion candidate.'
+        'AI provider returned a malformed completion candidate.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
@@ -344,7 +396,8 @@ export async function generateStructuredJson(
     ) {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI provider returned a malformed completion candidate.'
+        'AI provider returned a malformed completion candidate.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
@@ -354,28 +407,32 @@ export async function generateStructuredJson(
     if (BLOCKED_FINISH_REASONS.has(finishReason)) {
       throw new LlmAdapterError(
         'MODEL_BLOCKED',
-        'The AI response was blocked by safety filters.'
+        'The AI response was blocked by safety filters.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
     if (finishReason === 'MAX_TOKENS') {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI response was truncated before completion.'
+        'AI response was truncated before completion.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
     if (finishReason !== 'STOP') {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI response did not complete normally.'
+        'AI response did not complete normally.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
     if (!isPlainObject(candidate.content)) {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI provider returned malformed candidate content.'
+        'AI provider returned malformed candidate content.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
@@ -383,7 +440,8 @@ export async function generateStructuredJson(
     if (!Array.isArray(parts)) {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI provider returned malformed candidate parts.'
+        'AI provider returned malformed candidate parts.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
@@ -392,19 +450,22 @@ export async function generateStructuredJson(
       if (!isPlainObject(part)) {
         throw new LlmAdapterError(
           'INVALID_MODEL_OUTPUT',
-          'AI provider returned malformed candidate parts.'
+          'AI provider returned malformed candidate parts.',
+          { statusCode: response.status, failureStage: 'candidate_validation' }
         );
       }
       if (part.thought !== undefined && typeof part.thought !== 'boolean') {
         throw new LlmAdapterError(
           'INVALID_MODEL_OUTPUT',
-          'AI provider returned malformed candidate parts.'
+          'AI provider returned malformed candidate parts.',
+          { statusCode: response.status, failureStage: 'candidate_validation' }
         );
       }
       if (part.text !== undefined && typeof part.text !== 'string') {
         throw new LlmAdapterError(
           'INVALID_MODEL_OUTPUT',
-          'AI provider returned malformed candidate parts.'
+          'AI provider returned malformed candidate parts.',
+          { statusCode: response.status, failureStage: 'candidate_validation' }
         );
       }
       if (part.thought !== true && typeof part.text === 'string') {
@@ -416,7 +477,8 @@ export async function generateStructuredJson(
     if (text.trim().length === 0) {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI provider returned an empty response.'
+        'AI provider returned an empty response.',
+        { statusCode: response.status, failureStage: 'candidate_validation' }
       );
     }
 
@@ -426,7 +488,8 @@ export async function generateStructuredJson(
     } catch {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI provider returned malformed JSON.'
+        'AI provider returned malformed JSON.',
+        { statusCode: response.status, failureStage: 'output_json_parse' }
       );
     }
 

@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   HttpRequestError,
+  LLM_ERROR_DIAGNOSTIC_EVENT,
+  buildSanitizedLlmDiagnostic,
   createJsonErrorResponse,
   toErrorResponse,
 } from '../_lib/httpErrors';
@@ -202,6 +204,58 @@ describe('httpErrors', () => {
         message: 'An unexpected server error occurred. Please use Manual Mode.',
         fallbackAvailable: true,
       });
+    }
+  });
+
+  it('logs strictly sanitized LlmAdapterError diagnostics without leaking secrets, prompts, payloads, or stack traces', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const err = new LlmAdapterError(
+        'PROVIDER_ERROR',
+        'AIzaSyLeakyKey999 systemPrompt=secret requestText="Build salon" payload={"raw":1}\n at stackLine',
+        { statusCode: 503, failureStage: 'upstream_http_error' }
+      );
+
+      const res = toErrorResponse(err);
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({
+        ok: false,
+        errorCode: 'PROVIDER_ERROR',
+        message: 'AI provider failed to process the request. Please try again or use Manual Mode.',
+        fallbackAvailable: true,
+      });
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const loggedRaw = String(errorSpy.mock.calls[0]?.[0] ?? '');
+      expect(loggedRaw).not.toContain('AIzaSyLeakyKey999');
+      expect(loggedRaw).not.toContain('systemPrompt');
+      expect(loggedRaw).not.toContain('Build salon');
+      expect(loggedRaw).not.toContain('stackLine');
+
+      expect(JSON.parse(loggedRaw)).toEqual({
+        event: LLM_ERROR_DIAGNOSTIC_EVENT,
+        errorCode: 'PROVIDER_ERROR',
+        statusCode: 503,
+        failureStage: 'upstream_http_error',
+      });
+
+      // Untrusted/tampered diagnostic fields fall back safely to allowlisted defaults.
+      const tamperedErr = new LlmAdapterError(
+        'TAMPERED_CODE AIzaSecret' as never,
+        'secret message',
+        {
+          statusCode: 9999,
+          failureStage: 'arbitrary_stage_leak' as never,
+        }
+      );
+      expect(buildSanitizedLlmDiagnostic(tamperedErr)).toEqual({
+        event: LLM_ERROR_DIAGNOSTIC_EVENT,
+        errorCode: 'UNKNOWN_ADAPTER_CODE',
+        statusCode: null,
+        failureStage: 'unspecified',
+      });
+    } finally {
+      errorSpy.mockRestore();
     }
   });
 });

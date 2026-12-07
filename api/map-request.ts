@@ -52,7 +52,8 @@ export async function handleMapRequest(
     if (!parsed.success) {
       throw new LlmAdapterError(
         'INVALID_MODEL_OUTPUT',
-        'AI provider returned an invalid mapping structure.'
+        'AI provider returned an invalid mapping structure.',
+        { failureStage: 'schema_validation' }
       );
     }
 

@@ -1,4 +1,20 @@
-import { LlmAdapterError, type LlmAdapterErrorCode } from './llmAdapter.js';
+import {
+  LLM_FAILURE_STAGES,
+  LlmAdapterError,
+  type LlmAdapterErrorCode,
+  type LlmFailureStage,
+} from './llmAdapter.js';
+
+export const LLM_ERROR_DIAGNOSTIC_EVENT = 'briefready.map_request.llm_error' as const;
+
+export interface SanitizedLlmErrorDiagnostic {
+  event: typeof LLM_ERROR_DIAGNOSTIC_EVENT;
+  errorCode: LlmAdapterErrorCode | 'UNKNOWN_ADAPTER_CODE';
+  statusCode: number | null;
+  failureStage: LlmFailureStage | 'unspecified';
+}
+
+const VALID_LLM_FAILURE_STAGES = new Set<string>(LLM_FAILURE_STAGES);
 
 /** Standard sanitized failure response envelope returned by `/api/map-request`. */
 export interface ApiErrorBody {
@@ -161,6 +177,47 @@ export function mapAdapterErrorToHttp(code: LlmAdapterErrorCode): {
 }
 
 /**
+ * Produces a strictly allowlisted diagnostic payload containing only the fixed
+ * event ID, known error code, numeric HTTP status (when available), and fixed
+ * failure stage—never messages, stack traces, keys, headers, or payloads.
+ */
+export function buildSanitizedLlmDiagnostic(
+  error: LlmAdapterError
+): SanitizedLlmErrorDiagnostic {
+  const knownErrorCode = Object.prototype.hasOwnProperty.call(
+    ADAPTER_ERROR_HTTP_MAP,
+    error.code
+  )
+    ? error.code
+    : 'UNKNOWN_ADAPTER_CODE';
+
+  const statusCode =
+    typeof error.statusCode === 'number' &&
+    Number.isInteger(error.statusCode) &&
+    error.statusCode >= 100 &&
+    error.statusCode <= 599
+      ? error.statusCode
+      : null;
+
+  const failureStage =
+    typeof error.failureStage === 'string' &&
+    VALID_LLM_FAILURE_STAGES.has(error.failureStage)
+      ? (error.failureStage as LlmFailureStage)
+      : 'unspecified';
+
+  return {
+    event: LLM_ERROR_DIAGNOSTIC_EVENT,
+    errorCode: knownErrorCode,
+    statusCode,
+    failureStage,
+  };
+}
+
+function logLlmAdapterDiagnostic(error: LlmAdapterError): void {
+  console.error(JSON.stringify(buildSanitizedLlmDiagnostic(error)));
+}
+
+/**
  * Converts any thrown error (`HttpRequestError`, `LlmAdapterError`, or unknown)
  * into a sanitized Web Standard JSON `Response` using predefined error mappings
  * without leaking secrets, stack traces, arbitrary headers, provider payloads,
@@ -182,6 +239,8 @@ export function toErrorResponse(error: unknown): Response {
   }
 
   if (error instanceof LlmAdapterError) {
+    logLlmAdapterDiagnostic(error);
+
     if (Object.prototype.hasOwnProperty.call(ADAPTER_ERROR_HTTP_MAP, error.code)) {
       const mapped = mapAdapterErrorToHttp(error.code);
       return createJsonErrorResponse({
