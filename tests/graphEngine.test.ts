@@ -9,6 +9,8 @@ import {
   recordClientReply,
   resolveActiveDecisionGraph,
   resolveConflict,
+  reviewCapability,
+  reviewRequirementItem,
   TO_BE_CONFIRMED,
   validateRegistryIntegrity,
 } from '../src/engine';
@@ -39,7 +41,18 @@ describe('registry & graphEngine', () => {
     expect(state.draftBrief.clientDependencies).toBe(TO_BE_CONFIRMED);
     expect(state.draftBrief.definitionOfDone).toBe(TO_BE_CONFIRMED);
 
-    // "quickly" should merge cleanly into target_deadline instead of creating two deadline questions
+    // Uncertain display_catalog stays conditional (not full graph) before confirmation
+    expect(
+      getCapabilityApplicability(state.capabilities, 'display_catalog', 'customer')
+    ).toBe('conditional');
+    expect(
+      state.questions.some((q) => q.text.includes('Display & Catalog'))
+    ).toBe(true);
+    expect(
+      state.questions.some((q) => q.decisionId === 'catalog_scope')
+    ).toBe(false);
+
+    // "quickly" merges cleanly into target_deadline instead of creating two deadline questions
     const timelineQuestions = state.questions.filter(
       (q) =>
         q.decisionId === 'target_deadline' ||
@@ -50,13 +63,30 @@ describe('registry & graphEngine', () => {
     expect(state.blockers.statusLabel).toBe('Known blockers remain');
   });
 
-  it('enforces actor-scoped exclusions in the salon case without disabling staff/admin auth', () => {
+  it('enforces actor-scoped exclusions in the salon case after verification without disabling staff/admin auth', () => {
     const reqText = SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText;
-    const state = evaluateProjectState({
+    let state = evaluateProjectState({
       originalRequest: reqText,
       mapping: MOCK_MAPPINGS.salon_scopelens,
       mappingMode: 'ai',
     });
+
+    // Before human verification, unreviewed exclusion must NOT suppress customer_authentication or confirm scope
+    expect(
+      getCapabilityApplicability(state.capabilities, 'access', 'customer')
+    ).not.toBe('excluded');
+    expect(state.draftBrief.constraintsAndExclusions).toBe(TO_BE_CONFIRMED);
+    expect(state.draftBrief.deliverablesChecklist).toEqual([]);
+    expect(
+      state.questions.some((q) => q.decisionId === 'customer_authentication')
+    ).toBe(true);
+
+    // Human verifies the exclusion constraint
+    state = reviewRequirementItem(
+      state,
+      'req_exp_3_customer_accounts_exclusion',
+      'human_verified'
+    );
 
     expect(
       getCapabilityApplicability(state.capabilities, 'access', 'customer')
@@ -65,7 +95,7 @@ describe('registry & graphEngine', () => {
       getCapabilityApplicability(state.capabilities, 'access', 'staff')
     ).not.toBe('excluded');
 
-    // Customer login question must be suppressed
+    // Customer login question is now suppressed
     expect(
       state.questions.some((q) => q.decisionId === 'customer_authentication')
     ).toBe(false);
@@ -80,13 +110,19 @@ describe('registry & graphEngine', () => {
       )
     ).toBe(false);
 
-    // booking_workflow should be top-ranked Blocker due to highest dependencyImpact
-    expect(state.questions[0].decisionId).toBe('booking_workflow');
-    expect(state.questions[0].priority).toBe('Blocker');
-    expect(state.questions[0].dependencyImpact).toBeGreaterThan(3);
+    // booking_workflow and request appointments merge cleanly (zero duplicate booking ambiguity questions)
+    const bookingAmbiguityQuestions = state.questions.filter(
+      (q) =>
+        q.decisionId === 'booking_workflow' ||
+        q.text.toLowerCase().includes('request appointments')
+    );
+    expect(bookingAmbiguityQuestions).toHaveLength(1);
+    expect(bookingAmbiguityQuestions[0].decisionId).toBe('booking_workflow');
+    expect(bookingAmbiguityQuestions[0].priority).toBe('Blocker');
+    expect(bookingAmbiguityQuestions[0].dependencyImpact).toBeGreaterThan(3);
 
-    // If admin module or staff_queue_portal is active alongside customer exclusion, staff auth stays active
-    const staffCheckState = evaluateProjectState({
+    // Admin module or explicit access capability for admin preserves staff_authentication despite customer exclusion
+    let staffCheckState = evaluateProjectState({
       originalRequest: reqText,
       mapping: {
         ...MOCK_MAPPINGS.salon_scopelens,
@@ -103,6 +139,12 @@ describe('registry & graphEngine', () => {
       },
       mappingMode: 'ai',
     });
+    staffCheckState = reviewCapability(
+      staffCheckState,
+      'access',
+      'customer',
+      'human_verified'
+    );
     expect(
       staffCheckState.requirements.some(
         (r) => r.decisionId === 'staff_authentication'
@@ -114,8 +156,7 @@ describe('registry & graphEngine', () => {
       )
     ).toBe(false);
 
-    // Explicit access capability for admin actor also preserves staff_authentication when customer access is excluded
-    const explicitAdminAccessState = evaluateProjectState({
+    let explicitAdminAccessState = evaluateProjectState({
       originalRequest: reqText,
       mapping: {
         ...MOCK_MAPPINGS.salon_scopelens,
@@ -132,6 +173,12 @@ describe('registry & graphEngine', () => {
       },
       mappingMode: 'ai',
     });
+    explicitAdminAccessState = reviewCapability(
+      explicitAdminAccessState,
+      'access',
+      'customer',
+      'human_verified'
+    );
     expect(
       explicitAdminAccessState.requirements.some(
         (r) => r.decisionId === 'staff_authentication'
@@ -144,13 +191,26 @@ describe('registry & graphEngine', () => {
     ).toBe(false);
   });
 
-  it('separates client-supplied logo into clientDependencies in the 3-page logo preset', () => {
+  it('separates client-supplied logo into clientDependencies in the 3-page logo preset after human review', () => {
     const reqText = SAMPLE_REQUEST_BY_ID.constraints_dependencies.requestText;
-    const state = evaluateProjectState({
+    let state = evaluateProjectState({
       originalRequest: reqText,
       mapping: MOCK_MAPPINGS.constraints_dependencies,
       mappingMode: 'ai',
     });
+
+    // Unreviewed AI candidates stay out of confirmed checklist and clientDependencies
+    expect(state.draftBrief.deliverablesChecklist).toEqual([]);
+    expect(state.draftBrief.clientDependencies).toBe(TO_BE_CONFIRMED);
+
+    // Human verifies extracted items
+    state = reviewRequirementItem(state, 'req_exp_1_catalog_scope', 'human_verified');
+    state = reviewRequirementItem(state, 'req_exp_2_contact_form', 'human_verified');
+    state = reviewRequirementItem(
+      state,
+      'req_exp_3_client_logo_asset',
+      'human_verified'
+    );
 
     const checklistLabels = state.draftBrief.deliverablesChecklist.map((c) =>
       c.label.toLowerCase()
@@ -239,11 +299,16 @@ describe('registry & graphEngine', () => {
 
   it('raises an explicit ConflictFlag on contradictory replies and resolves cleanly without mutating originalRequest', () => {
     const reqText = SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText;
-    const initial = evaluateProjectState({
+    let initial = evaluateProjectState({
       originalRequest: reqText,
       mapping: MOCK_MAPPINGS.salon_scopelens,
       mappingMode: 'ai',
     });
+    initial = reviewRequirementItem(
+      initial,
+      'req_exp_3_customer_accounts_exclusion',
+      'human_verified'
+    );
 
     const contradictory = recordClientReply(initial, {
       id: 'reply_conflict_1',
@@ -262,7 +327,6 @@ describe('registry & graphEngine', () => {
     );
     expect(contradictory.blockers.statusLabel).toBe('Known blockers remain');
 
-    // Keep original constraint
     const kept = resolveConflict(
       contradictory,
       contradictory.conflicts[0].id,
@@ -274,7 +338,6 @@ describe('registry & graphEngine', () => {
       'No customer accounts'
     );
 
-    // Supersede with reply and verify follow-up replies preserve resolution
     const superseded = resolveConflict(
       contradictory,
       contradictory.conflicts[0].id,
@@ -319,11 +382,16 @@ describe('registry & graphEngine', () => {
 
   it('routes confirmed deadline replies strictly to timelineAndDeadline without polluting clientDependencies', () => {
     const reqText = SAMPLE_REQUEST_BY_ID.constraints_dependencies.requestText;
-    const initial = evaluateProjectState({
+    let initial = evaluateProjectState({
       originalRequest: reqText,
       mapping: MOCK_MAPPINGS.constraints_dependencies,
       mappingMode: 'ai',
     });
+    initial = reviewRequirementItem(
+      initial,
+      'req_exp_3_client_logo_asset',
+      'human_verified'
+    );
 
     const withDeadline = recordClientReply(initial, {
       id: 'reply_deadline_1',
@@ -349,6 +417,7 @@ describe('registry & graphEngine', () => {
         actor: 'customer',
         applicability: 'applicable',
         spans: [],
+        evidenceStatus: 'verified_source',
         confidence: 'high',
         reviewState: 'human_verified',
       },
@@ -364,7 +433,6 @@ describe('registry & graphEngine', () => {
     expect(ids).toContain('staff_approval');
     expect(ids).toContain('payment_requirement');
 
-    // Manual inline brief edit must be marked user_edited_unverified
     const editedState = evaluateProjectState({
       originalRequest: SAMPLE_REQUEST_BY_ID.baseline_vague.requestText,
       mapping: MOCK_MAPPINGS.baseline_vague,
@@ -383,7 +451,7 @@ describe('registry & graphEngine', () => {
     expect(editedState.draftBrief.deliverablesChecklist).toEqual([]);
   });
 
-  it('supports Manual Mode end-to-end with zero AI calls via createManualMapping', () => {
+  it('supports Manual Mode end-to-end with zero AI calls via createManualMapping after human review', () => {
     const request =
       'Build a salon website where customers can request appointments. No customer accounts.';
     const manualMapping = createManualMapping(request, [
@@ -397,11 +465,27 @@ describe('registry & graphEngine', () => {
       },
     ]);
 
-    const state = evaluateProjectState({
+    let state = evaluateProjectState({
       originalRequest: request,
       mapping: manualMapping,
       mappingMode: 'manual',
     });
+
+    // Source-backed manual items must be reviewed before confirming scope
+    expect(state.draftBrief.deliverablesChecklist).toEqual([]);
+    expect(state.draftBrief.constraintsAndExclusions).toBe(TO_BE_CONFIRMED);
+
+    state = reviewCapability(state, 'access', 'customer', 'human_verified');
+    state = reviewRequirementItem(
+      state,
+      'req_exp_0_display_catalog_scope',
+      'human_verified'
+    );
+    state = reviewRequirementItem(
+      state,
+      'req_exp_2_access_customer_exclusion',
+      'human_verified'
+    );
 
     expect(state.mappingMode).toBe('manual');
     expect(
@@ -410,6 +494,9 @@ describe('registry & graphEngine', () => {
     expect(state.draftBrief.constraintsAndExclusions).toContain(
       'No customer accounts'
     );
+    expect(
+      state.draftBrief.deliverablesChecklist.map((c) => c.label)
+    ).toContain('salon website');
     expect(
       state.questions.some((q) => q.decisionId === 'booking_workflow')
     ).toBe(true);

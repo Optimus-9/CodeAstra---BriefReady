@@ -393,6 +393,7 @@
       "owner": "shared",
       "priority": "Blocker",
       "field": "booking_workflow",
+      "mergeGroup": "booking_workflow",
       "question": "How should bookings be processed: manual staff approval of requests, instant live slot reservations, or a hybrid?",
       "reason": "This single decision determines whether real-time calendar inventory, conflict locking, or a staff approval queue must be built.",
       "options": [
