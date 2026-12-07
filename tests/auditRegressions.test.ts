@@ -521,6 +521,187 @@ describe('P0-3 — Explicit initial decisions activate graph dependencies after 
     );
   });
 
+  it('E1: parent-first, child-first, and capability-later review orders converge identically without losing valid temporarily inactive bindings', () => {
+    const source =
+      'Build a salon website with live reservations and a managed database for reservations.';
+    const makeMapping = (
+      bookingConfidence: 'high' | 'uncertain'
+    ): SemanticMappingCandidate => ({
+      goal: 'Salon booking website with managed database',
+      capabilities: [
+        {
+          id: 'display_catalog',
+          actor: 'customer',
+          applicability: 'candidate_active',
+          quote: 'salon website',
+          confidence: 'high',
+        },
+        {
+          id: 'booking',
+          actor: 'customer',
+          applicability: 'candidate_active',
+          quote: 'live reservations',
+          confidence: bookingConfidence,
+        },
+      ],
+      explicitItems: [
+        {
+          field: 'booking_workflow',
+          value: 'Live slot reservation',
+          status: 'Confirmed',
+          polarity: 'positive',
+          owner: 'builder',
+          actor: 'customer',
+          quote: 'live reservations',
+          reason: 'Explicit live reservation workflow stated.',
+          capabilityId: 'booking',
+          decisionId: 'booking_workflow',
+          selectedOptions: ['live_reservation'],
+        },
+        {
+          field: 'reservation_state',
+          value: 'Built-in reservation database',
+          status: 'Confirmed',
+          polarity: 'positive',
+          owner: 'builder',
+          actor: 'general',
+          quote: 'managed database',
+          reason: 'Explicit managed reservation storage stated.',
+          capabilityId: 'booking',
+          decisionId: 'reservation_state',
+          selectedOptions: ['managed_db'],
+        },
+      ],
+      vagueTerms: [],
+      unmappedCandidates: [],
+    });
+
+    // 1. Parent-first: capability -> parent -> child
+    let parentFirst = evaluateProjectState({
+      originalRequest: source,
+      mapping: makeMapping('high'),
+      mappingMode: 'ai',
+    });
+    parentFirst = reviewCapability(
+      parentFirst,
+      'booking',
+      'customer',
+      'human_verified'
+    );
+    parentFirst = reviewRequirementItem(
+      parentFirst,
+      'req_exp_0_booking_workflow',
+      'human_verified'
+    );
+    parentFirst = reviewRequirementItem(
+      parentFirst,
+      'req_exp_1_reservation_state',
+      'human_verified'
+    );
+
+    // 2. Child-first: capability -> child -> parent
+    let childFirst = evaluateProjectState({
+      originalRequest: source,
+      mapping: makeMapping('high'),
+      mappingMode: 'ai',
+    });
+    childFirst = reviewCapability(
+      childFirst,
+      'booking',
+      'customer',
+      'human_verified'
+    );
+    childFirst = reviewRequirementItem(
+      childFirst,
+      'req_exp_1_reservation_state',
+      'human_verified'
+    );
+
+    // While parent is unreviewed, child retains valid metadata cleanly as conditional & NOT active
+    const pendingChild = childFirst.requirements.find(
+      (r) => r.id === 'req_exp_1_reservation_state'
+    );
+    expect(pendingChild?.reviewState).toBe('human_verified');
+    expect(pendingChild?.applicability).toBe('conditional');
+    expect(pendingChild?.decisionId).toBe('reservation_state');
+    expect(pendingChild?.selectedOptions).toEqual(['managed_db']);
+    expect(childFirst.draftBrief.deliverablesChecklist).toEqual([]);
+    expect(
+      childFirst.questions.some((q) => q.decisionId === 'booking_workflow')
+    ).toBe(true);
+
+    // Also retains metadata across intermediate reply recalculations while inactive
+    childFirst = recordClientReply(childFirst, {
+      id: 'r_deadline_mid',
+      decisionId: 'target_deadline',
+      selectedOptions: ['fixed_date'],
+      text: 'December 20, 2026',
+      timestamp: '2026-12-07T10:00:00Z',
+      sourceNote: 'Client email',
+    });
+    expect(
+      childFirst.requirements.find(
+        (r) => r.id === 'req_exp_1_reservation_state'
+      )?.selectedOptions
+    ).toEqual(['managed_db']);
+
+    // Now approve parent -> child recovers and activates cleanly
+    childFirst = reviewRequirementItem(
+      childFirst,
+      'req_exp_0_booking_workflow',
+      'human_verified'
+    );
+
+    // 3. Capability-later (booking starts uncertain/conditional): child -> parent -> capability
+    let capLater = evaluateProjectState({
+      originalRequest: source,
+      mapping: makeMapping('uncertain'),
+      mappingMode: 'ai',
+    });
+    capLater = reviewRequirementItem(
+      capLater,
+      'req_exp_1_reservation_state',
+      'human_verified'
+    );
+    capLater = reviewRequirementItem(
+      capLater,
+      'req_exp_0_booking_workflow',
+      'human_verified'
+    );
+    // While capability is still conditional/uncertain, neither enters confirmed checklist
+    expect(capLater.draftBrief.deliverablesChecklist).toEqual([]);
+    capLater = reviewCapability(
+      capLater,
+      'booking',
+      'customer',
+      'human_verified'
+    );
+
+    // All 3 orders converge to identical active checklist, active decisions, and open questions
+    expect(
+      parentFirst.draftBrief.deliverablesChecklist.map((c) => c.label)
+    ).toEqual(['Live slot reservation', 'Built-in reservation database']);
+    expect(
+      childFirst.draftBrief.deliverablesChecklist.map((c) => c.label)
+    ).toEqual(['Live slot reservation', 'Built-in reservation database']);
+    expect(
+      capLater.draftBrief.deliverablesChecklist.map((c) => c.label)
+    ).toEqual(['Live slot reservation', 'Built-in reservation database']);
+
+    expect(
+      parentFirst.questions.map((q) => q.decisionId)
+    ).toEqual(capLater.questions.map((q) => q.decisionId));
+    expect(
+      childFirst.questions.some((q) => q.decisionId === 'reservation_state')
+    ).toBe(false);
+    expect(
+      childFirst.questions.some((q) => q.decisionId === 'booking_workflow')
+    ).toBe(false);
+    expect(
+      childFirst.questions.some((q) => q.decisionId === 'slot_availability')
+    ).toBe(true);
+  });
+
   it('2 & 5: ambiguous "Customers can request appointments" stays open, and invalid initial decision/option IDs never activate branches', () => {
     let salon = evaluateProjectState({
       originalRequest: SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText,
@@ -802,10 +983,9 @@ describe('P1-1 — Prohibited vs. non-mandatory vs. optional customer accounts a
             owner: 'builder',
             actor: 'staff',
             quote: 'staff must log in',
-            reason: 'Staff authentication explicitly required.',
+            reason:
+              'Staff authentication is explicitly required; authentication method (password/SSO vs. magic link) remains to be confirmed.',
             capabilityId: 'access',
-            decisionId: 'staff_authentication',
-            selectedOptions: ['staff_password_or_sso'],
           },
         ],
         vagueTerms: [],
@@ -839,6 +1019,14 @@ describe('P1-1 — Prohibited vs. non-mandatory vs. optional customer accounts a
     expect(
       state.draftBrief.deliverablesChecklist.map((c) => c.label)
     ).toContain('Mandatory staff login');
+    // "staff must log in" must NOT infer password/SSO vs magic link without explicit method wording
+    expect(
+      state.questions.some((q) => q.decisionId === 'staff_authentication')
+    ).toBe(true);
+    expect(
+      state.requirements.find((r) => r.field === 'staff_login_requirement')
+        ?.selectedOptions
+    ).toBeUndefined();
 
     // Optional accounts MUST remain compatible in replies and ScopeLens
     const optionalReply = recordClientReply(state, {
@@ -962,6 +1150,87 @@ describe('P1-1 — Prohibited vs. non-mandatory vs. optional customer accounts a
         (q) => q.decisionId === 'staff_authentication'
       )
     ).toBe(true);
+
+    // E5 mixed prohibited + required staff login: staff_login_requirement confirms deliverable while keeping staff_authentication method open
+    let prohibitedPlusStaffLogin = evaluateProjectState({
+      originalRequest:
+        'Build a salon website where customers can request appointments. No customer accounts. Staff must log in.',
+      mapping: {
+        ...MOCK_MAPPINGS.salon_scopelens,
+        capabilities: [
+          ...MOCK_MAPPINGS.salon_scopelens.capabilities,
+          {
+            id: 'access',
+            actor: 'staff',
+            applicability: 'candidate_active',
+            quote: 'Staff must log in',
+            confidence: 'high',
+          },
+        ],
+        explicitItems: [
+          ...MOCK_MAPPINGS.salon_scopelens.explicitItems,
+          {
+            field: 'staff_login_requirement',
+            value: 'Mandatory staff login',
+            status: 'Confirmed',
+            polarity: 'positive',
+            owner: 'builder',
+            actor: 'staff',
+            quote: 'Staff must log in',
+            reason: 'Explicit mandatory staff login requirement stated without auth method.',
+            capabilityId: 'access',
+          },
+        ],
+      },
+      mappingMode: 'ai',
+    });
+    prohibitedPlusStaffLogin = reviewCapability(
+      prohibitedPlusStaffLogin,
+      'access',
+      'customer',
+      'human_verified'
+    );
+    prohibitedPlusStaffLogin = reviewCapability(
+      prohibitedPlusStaffLogin,
+      'access',
+      'staff',
+      'human_verified'
+    );
+    const staffLoginItem = prohibitedPlusStaffLogin.requirements.find(
+      (r) => r.field === 'staff_login_requirement'
+    );
+    prohibitedPlusStaffLogin = reviewRequirementItem(
+      prohibitedPlusStaffLogin,
+      staffLoginItem!.id,
+      'human_verified'
+    );
+    expect(
+      getCapabilityApplicability(
+        prohibitedPlusStaffLogin.capabilities,
+        'access',
+        'customer'
+      )
+    ).toBe('excluded');
+    expect(
+      prohibitedPlusStaffLogin.questions.some(
+        (q) => q.decisionId === 'customer_authentication'
+      )
+    ).toBe(false);
+    expect(
+      prohibitedPlusStaffLogin.draftBrief.deliverablesChecklist.map(
+        (c) => c.label
+      )
+    ).toContain('Mandatory staff login');
+    expect(
+      prohibitedPlusStaffLogin.questions.some(
+        (q) => q.decisionId === 'staff_authentication'
+      )
+    ).toBe(true);
+    expect(
+      prohibitedPlusStaffLogin.requirements.find(
+        (r) => r.field === 'staff_login_requirement'
+      )?.selectedOptions
+    ).toBeUndefined();
   });
 });
 

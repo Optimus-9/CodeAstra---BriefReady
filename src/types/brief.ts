@@ -330,6 +330,35 @@ export interface DraftBrief {
 /** ScopeLens hypothetical option selections keyed by `decisionId`. */
 export type ScopeLensSelection = Record<string, string[]>;
 
+/** Provenance of an active selection inside a ScopeLens simulation. */
+export type ScopeLensSelectionSource =
+  | 'actual_baseline'
+  | 'hypothetical_override';
+
+/** Annotated selection entry distinguishing verified baseline facts from hypothetical overrides. */
+export interface ReconciledScopeLensSelection {
+  decisionId: string;
+  selectedOptions: string[];
+  source: ScopeLensSelectionSource;
+  isOpenEnded: boolean;
+}
+
+/** Describes a baseline or requested ScopeLens selection that became invalid or inactive. */
+export interface InvalidatedScopeLensSelection {
+  decisionId: string;
+  attemptedOptions: string[];
+  source: ScopeLensSelectionSource;
+  reason: string;
+}
+
+/** Authoritative ScopeLens decision node entry combining node metadata with active selection state. */
+export interface ScopeLensDecisionEntry {
+  decision: DecisionNode;
+  selectedOptions: string[];
+  source?: ScopeLensSelectionSource;
+  isAlreadySelected: boolean;
+}
+
 /** Non-mutating ScopeLens simulation output. */
 export interface ScopeLensDiff {
   isHypothetical: true;
@@ -340,6 +369,19 @@ export interface ScopeLensDiff {
   suppressedQuestionIds: string[];
   incompatibilityErrors: string[];
   simulatedBlockers: KnownBlockerSummary;
+  reconciledSelections?: ScopeLensSelection;
+  applicableDecisionIds?: string[];
+  invalidatedSelections?: InvalidatedScopeLensSelection[];
+}
+
+/** Authoritative engine-owned ScopeLens reconciliation and simulation result. */
+export interface ScopeLensReconciliation {
+  actualBaselineSelections: ScopeLensSelection;
+  applicableDecisions: ScopeLensDecisionEntry[];
+  reconciledSelections: ScopeLensSelection;
+  reconciledSelectionDetails: Record<string, ReconciledScopeLensSelection>;
+  invalidatedSelections: InvalidatedScopeLensSelection[];
+  diff: ScopeLensDiff;
 }
 
 /** Human review action overriding an AI or Manual candidate requirement item. */

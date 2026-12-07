@@ -40,7 +40,12 @@ const BRIEF_FIELD_LABELS: Record<EditableBriefField, string> = {
  */
 function isVerifiedConfirmedItem(item: RequirementItem): boolean {
   if (item.status !== 'Confirmed') return false;
-  if (item.applicability === 'inactive') return false;
+  if (
+    item.applicability !== 'applicable' &&
+    !(item.polarity === 'negative_constraint' && item.applicability === 'excluded')
+  ) {
+    return false;
+  }
   if (item.supersededBy) return false;
   if (item.reviewState !== 'human_verified') return false;
   if (item.hasAmbiguousEvidence) return false;

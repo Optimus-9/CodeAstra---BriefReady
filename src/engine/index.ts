@@ -14,7 +14,9 @@ export {
   isCapabilityActorExcluded,
   hasNonMandatoryAuthPolicy,
   resolveActiveDecisionGraph,
+  validateDecisionRegistrySyntax,
   validateDecisionSelection,
+  type DecisionRegistrySyntaxResult,
   type DecisionValidationResult,
   type ValidateDecisionSelectionParams,
 } from './decisionValidator';
@@ -39,7 +41,7 @@ export {
   type EvaluateProjectStateParams,
 } from './graphEngine';
 
-export { simulateScopeLens } from './scopeLens';
+export { reconcileScopeLens, simulateScopeLens } from './scopeLens';
 
 export {
   isItemConfirmedInScope,

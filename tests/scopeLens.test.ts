@@ -4,8 +4,10 @@ import { SAMPLE_REQUEST_BY_ID } from '../src/data/sampleRequests';
 import {
   deepClone,
   evaluateProjectState,
+  reconcileScopeLens,
   reviewCapability,
   reviewRequirementItem,
+  recordClientReply,
   simulateScopeLens,
 } from '../src/engine';
 import type { SemanticMappingCandidate } from '../src/types/brief';
@@ -274,5 +276,168 @@ describe('scopeLens', () => {
       customer_authentication: ['required_account'],
     });
     expect(mandatorySim.incompatibilityErrors.length).toBeGreaterThan(0);
+  });
+
+  it('E2 & E3: enforces final hypothetical applicability regardless of insertion order, preserves unrelated choices, and returns authoritative reconciliation metadata', () => {
+    // Baseline: live_reservation (initial verified) + booking_conflict_handling + booking_deposit (replies)
+    const request =
+      'Build a salon website with live reservations and a booking deposit policy.';
+    let state = evaluateProjectState({
+      originalRequest: request,
+      mapping: {
+        goal: 'Salon booking website',
+        capabilities: [
+          {
+            id: 'display_catalog',
+            actor: 'customer',
+            applicability: 'candidate_active',
+            quote: 'salon website',
+            confidence: 'high',
+          },
+          {
+            id: 'booking',
+            actor: 'customer',
+            applicability: 'candidate_active',
+            quote: 'live reservations',
+            confidence: 'high',
+          },
+        ],
+        explicitItems: [
+          {
+            field: 'booking_workflow',
+            value: 'Live slot reservation',
+            status: 'Confirmed',
+            polarity: 'positive',
+            owner: 'builder',
+            actor: 'customer',
+            quote: 'live reservations',
+            reason: 'Explicit live reservations.',
+            capabilityId: 'booking',
+            decisionId: 'booking_workflow',
+            selectedOptions: ['live_reservation'],
+          },
+        ],
+        vagueTerms: [],
+        unmappedCandidates: [],
+      },
+      mappingMode: 'ai',
+    });
+    state = reviewCapability(state, 'booking', 'customer', 'human_verified');
+    state = reviewRequirementItem(
+      state,
+      'req_exp_0_booking_workflow',
+      'human_verified'
+    );
+    state = recordClientReply(state, {
+      id: 'r_conflict',
+      decisionId: 'booking_conflict_handling',
+      selectedOptions: ['lock_on_confirm'],
+      text: 'Atomic slot lock',
+      timestamp: '2026-12-07T10:00:00Z',
+      sourceNote: 'Client',
+    });
+    state = recordClientReply(state, {
+      id: 'r_deposit',
+      decisionId: 'booking_deposit',
+      selectedOptions: ['no_deposit'],
+      text: 'No deposit required',
+      timestamp: '2026-12-07T10:01:00Z',
+      sourceNote: 'Client',
+    });
+
+    const snapshot = deepClone(state);
+
+    // 1. E2 both insertion orders: child first vs parent first with incompatible final combo
+    const childFirstOrder = reconcileScopeLens(state, {
+      booking_conflict_handling: ['lock_on_confirm'],
+      booking_workflow: ['manual_approval'],
+      booking_deposit: ['no_deposit'],
+    });
+    const parentFirstOrder = reconcileScopeLens(state, {
+      booking_workflow: ['manual_approval'],
+      booking_conflict_handling: ['lock_on_confirm'],
+      booking_deposit: ['no_deposit'],
+    });
+
+    expect(childFirstOrder.diff.incompatibilityErrors.length).toBeGreaterThan(0);
+    expect(parentFirstOrder.diff.incompatibilityErrors.length).toBeGreaterThan(0);
+    expect(childFirstOrder.diff.incompatibilityErrors).toEqual(
+      parentFirstOrder.diff.incompatibilityErrors
+    );
+    expect(childFirstOrder.diff.addedPotentialWork).toEqual([]);
+    expect(childFirstOrder.diff.addedQuestions).toEqual([]);
+    expect(
+      childFirstOrder.invalidatedSelections.map((i) => i.decisionId)
+    ).toContain('booking_conflict_handling');
+    expect(
+      parentFirstOrder.invalidatedSelections.map((i) => i.decisionId)
+    ).toContain('booking_conflict_handling');
+    // Unrelated valid choice (booking_deposit) preserved in reconciledSelections
+    expect(childFirstOrder.reconciledSelections.booking_deposit).toEqual([
+      'no_deposit',
+    ]);
+    expect(parentFirstOrder.reconciledSelections.booking_deposit).toEqual([
+      'no_deposit',
+    ]);
+
+    // 2. E3: Switching parent only reconciles invalidated baseline descendant cleanly while keeping independent booking_deposit
+    const switchParent = reconcileScopeLens(state, {
+      booking_workflow: ['manual_approval'],
+    });
+    expect(switchParent.diff.incompatibilityErrors).toEqual([]);
+    expect(switchParent.actualBaselineSelections).toEqual({
+      booking_workflow: ['live_reservation'],
+      booking_conflict_handling: ['lock_on_confirm'],
+      booking_deposit: ['no_deposit'],
+    });
+    expect(switchParent.reconciledSelections).toEqual({
+      booking_workflow: ['manual_approval'],
+      booking_deposit: ['no_deposit'],
+    });
+    expect(
+      switchParent.reconciledSelectionDetails.booking_workflow.source
+    ).toBe('hypothetical_override');
+    expect(
+      switchParent.reconciledSelectionDetails.booking_deposit.source
+    ).toBe('actual_baseline');
+    expect(switchParent.invalidatedSelections).toHaveLength(1);
+    expect(switchParent.invalidatedSelections[0].decisionId).toBe(
+      'booking_conflict_handling'
+    );
+    expect(switchParent.invalidatedSelections[0].source).toBe(
+      'actual_baseline'
+    );
+
+    // 3. E3: Already-selected applicable decisions remain visible in applicableDecisions
+    const workflowEntry = switchParent.applicableDecisions.find(
+      (e) => e.decision.id === 'booking_workflow'
+    );
+    const depositEntry = switchParent.applicableDecisions.find(
+      (e) => e.decision.id === 'booking_deposit'
+    );
+    expect(workflowEntry?.isAlreadySelected).toBe(true);
+    expect(workflowEntry?.selectedOptions).toEqual(['manual_approval']);
+    expect(workflowEntry?.source).toBe('hypothetical_override');
+    expect(depositEntry?.isAlreadySelected).toBe(true);
+    expect(depositEntry?.selectedOptions).toEqual(['no_deposit']);
+    expect(depositEntry?.source).toBe('actual_baseline');
+
+    // 4. Legitimate child-before-parent insertion order in one simulation works cleanly
+    const reverseParentChild = reconcileScopeLens(state, {
+      staff_approval: ['staff_queue_portal'],
+      booking_workflow: ['manual_approval'],
+    });
+    expect(reverseParentChild.diff.incompatibilityErrors).toEqual([]);
+    expect(reverseParentChild.reconciledSelections.staff_approval).toEqual([
+      'staff_queue_portal',
+    ]);
+    expect(
+      reverseParentChild.applicableDecisions.some(
+        (e) => e.decision.id === 'staff_authentication'
+      )
+    ).toBe(true);
+
+    // Actual project state strictly immutable
+    expect(state).toEqual(snapshot);
   });
 });
