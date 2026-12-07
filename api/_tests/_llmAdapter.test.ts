@@ -104,6 +104,19 @@ describe('generateStructuredJson (Gemini adapter)', () => {
       code: 'CONFIGURATION_ERROR',
     });
 
+    await expect(
+      generateStructuredJson(BASE_INPUT, {
+        fetchImpl: fetchMock,
+        env: {
+          GEMINI_API_KEY: VALID_ENV.GEMINI_API_KEY,
+          GEMINI_MODEL: 'gemini-3.1-flash-lite',
+        },
+      })
+    ).rejects.toMatchObject({
+      name: 'LlmAdapterError',
+      code: 'CONFIGURATION_ERROR',
+    });
+
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

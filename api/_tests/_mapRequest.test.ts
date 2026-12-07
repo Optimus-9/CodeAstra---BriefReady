@@ -61,7 +61,7 @@ describe('POST /api/map-request handler', () => {
     const mapping = makeValidMapping();
     const callLlm = vi.fn().mockResolvedValueOnce({
       output: mapping,
-      model: 'gemini-3.1-flash-lite',
+      model: 'gemini-3.5-flash-lite',
       latencyMs: 1234,
       usage: { promptTokens: 500, completionTokens: 120, totalTokens: 620 },
     });
@@ -84,7 +84,7 @@ describe('POST /api/map-request handler', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
 
     const rawJson = await response.text();
-    expect(rawJson).not.toContain('gemini-3.1-flash-lite');
+    expect(rawJson).not.toContain('gemini-3.5-flash-lite');
     expect(rawJson).not.toContain('latencyMs');
     expect(rawJson).not.toContain('promptTokens');
 
@@ -211,7 +211,7 @@ describe('POST /api/map-request handler', () => {
     for (const invalidOutput of invalidOutputs) {
       const callLlm = vi.fn().mockResolvedValueOnce({
         output: invalidOutput,
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-3.5-flash-lite',
         latencyMs: 250,
       });
 
