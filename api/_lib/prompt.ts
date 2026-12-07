@@ -7,8 +7,8 @@
  * the model cannot copy suggested architecture items into confirmed scope.
  */
 
-import type { CapabilityModule, DecisionNode } from '../../src/types/brief';
-import { REGISTRY } from '../../src/engine/registry';
+import type { CapabilityModule, DecisionNode } from '../../src/types/brief.js';
+import { REGISTRY } from '../../src/engine/registry.js';
 
 function formatCapabilitySection(capabilities: readonly CapabilityModule[]): string {
   return capabilities

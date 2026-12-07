@@ -1,4 +1,4 @@
-import registryJson from './registry.json';
+import registryJson from './registry.json' with { type: 'json' };
 import type {
   ActorType,
   CapabilityId,
@@ -7,7 +7,7 @@ import type {
   DecisionNode,
   OwnerRole,
   QuestionPriority,
-} from '../types/brief';
+} from '../types/brief.js';
 
 const VALID_ACTORS = new Set<ActorType>([
   'customer',

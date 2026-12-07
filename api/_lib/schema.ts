@@ -7,7 +7,7 @@
  * Gemini structured output does not replace independent Zod validation.
  */
 
-import { CAPABILITY_IDS, REGISTRY } from '../../src/engine/registry';
+import { CAPABILITY_IDS, REGISTRY } from '../../src/engine/registry.js';
 
 const ACTOR_TYPES = [
   'customer',

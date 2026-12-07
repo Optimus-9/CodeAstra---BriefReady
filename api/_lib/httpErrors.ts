@@ -1,4 +1,4 @@
-import { LlmAdapterError, type LlmAdapterErrorCode } from './llmAdapter';
+import { LlmAdapterError, type LlmAdapterErrorCode } from './llmAdapter.js';
 
 /** Standard sanitized failure response envelope returned by `/api/map-request`. */
 export interface ApiErrorBody {

@@ -302,6 +302,6 @@ describe('Registry-grounded Gemini prompt (api/_lib/prompt.ts)', () => {
       path.resolve(process.cwd(), 'api/_lib/prompt.ts'),
       'utf8'
     );
-    expect(promptSource).toContain("from '../../src/engine/registry'");
+    expect(promptSource).toContain("from '../../src/engine/registry.js'");
   });
 });

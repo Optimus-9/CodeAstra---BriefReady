@@ -1,16 +1,16 @@
-import { semanticMappingSchema } from '../src/shared/mappingSchema';
-import type { SemanticMappingCandidate } from '../src/types/brief';
+import { semanticMappingSchema } from '../src/shared/mappingSchema.js';
+import type { SemanticMappingCandidate } from '../src/types/brief.js';
 import {
   createJsonHeaders,
   toErrorResponse,
-} from './_lib/httpErrors';
+} from './_lib/httpErrors.js';
 import {
   LlmAdapterError,
   generateStructuredJson,
-} from './_lib/llmAdapter';
-import { buildSemanticMappingPrompt } from './_lib/prompt';
-import { getGeminiMappingResponseSchema } from './_lib/schema';
-import { validateMapRequest } from './_lib/requestValidation';
+} from './_lib/llmAdapter.js';
+import { buildSemanticMappingPrompt } from './_lib/prompt.js';
+import { getGeminiMappingResponseSchema } from './_lib/schema.js';
+import { validateMapRequest } from './_lib/requestValidation.js';
 
 export interface MapRequestSuccessBody {
   ok: true;

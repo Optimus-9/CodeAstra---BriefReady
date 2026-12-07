@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { HttpRequestError } from './httpErrors';
+import { HttpRequestError } from './httpErrors.js';
 
 export const MAX_REQUEST_TEXT_LENGTH = 8000;
 export const MAX_REQUEST_BODY_BYTES = 65_536;
