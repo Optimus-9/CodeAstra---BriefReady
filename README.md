@@ -8,8 +8,10 @@ BriefReady turns messy, ambiguous client project requests into evidence-backed d
 
 ## Live Deployment & Judge Demo Link
 
-- **Protected Preview Deployment URL:** https://briefready-3rujzazcj-optimus-9.vercel.app/ (`dpl_Dv2grX2Cn6AsZk3Me1hnkJ8nHmqo`, deployed from commit `8ada7d78aa402270528dbd2d741f002942f18533`)
-- **Access Requirements (Not Anonymously Public):** Protected behind **Vercel Authentication (`All Deployments`)** and a per-IP WAF rate limit (`5 req / 60s` on `/api/map-request`). Anonymous unauthenticated requests return `HTTP 302` to Vercel SSO, and this GitHub repository is currently private (`Optimus-9/CodeAstra---BriefReady`). Judge access requires either an authenticated Vercel session / controlled live demonstration or a separate keyless public deployment (`Manual Mode` + `Offline Demo`).
+- **Public Production URL:** https://briefready-teal.vercel.app/ (`dpl_GFwWUTnUcvu8Ps6vumA34oMswLN7`, deployed from verified application source [`dcc6d60`](https://github.com/Optimus-9/CodeAstra---BriefReady/commit/dcc6d603c74cd8c5be991272747121709642d97b) / `8ada7d78aa402270528dbd2d741f002942f18533`)
+- **Public Repository:** https://github.com/Optimus-9/CodeAstra---BriefReady (**Public** on GitHub, `main` branch)
+- **Access & Protection Model:** Configured with Vercel **Standard Protection** (`all_except_custom_domains`): the assigned production domain `https://briefready-teal.vercel.app/` is anonymously accessible (`HTTP 200`) with zero login required, while all historical Preview deployments and per-deployment URLs (such as `https://briefready-3rujzazcj-optimus-9.vercel.app/`, `https://briefready-fu5vclz7g-optimus-9.vercel.app/`, and `https://briefready-optimus-9.vercel.app/`) remain protected behind Vercel Authentication (`HTTP 302`).
+- **Live AI Scope & International Access:** **Analyze with AI** (`/api/map-request`) uses server-only free-tier Gemini credentials (`gemini-3.5-flash-lite`) protected by Vercel WAF rules (`5 req / 60s` per IP rate limit, **India (`IN`) allowlist** on `/api/map-request` for this Indian national hackathon, and same-origin `POST` request filtering). The web workspace, **Offline Demo**, and **Manual Mode** remain accessible internationally with zero AI calls.
 
 ---
 
@@ -96,9 +98,10 @@ Executed via Chrome DevTools against the local Vite dev server (`0` `/api/map-re
      - Unresolved fields literally rendered as `"To be confirmed"`.
      - Inline `Timeline & Deadline` factual edit (`"Target launch: December 20, 2026"`) preserved explicit `user_edited_unverified` / `unverified_fact` warnings and `Verified baseline: To be confirmed` without resolving the deadline blocker.
      - Zero hypothetical ScopeLens deliverables or dependencies leaked into either export format.
-- **Remaining Items After Protected Preview Deployment (`dpl_Dv2grX2Cn6AsZk3Me1hnkJ8nHmqo`):**
-  1. Authenticated interactive browser session verification on the final protected Preview URL (`https://briefready-3rujzazcj-optimus-9.vercel.app/` — non-generating hosted UI, Manual Mode, Offline Demo, ScopeLens, and export sanity check; deployment metadata, file/lambda manifest, `All Deployments` `302` gate, WAF, and Preview-only environment configuration are verified).
-  2. Non-blocking UI polish items (`GET /favicon.ico` asset on initial load without cache/reload, Review Audit desktop sticky source card internal fold on 3+ items, generic repeated action button `aria-label`s, and the unquoted item reason prefix repetition noted under Known Limitations).
+- **Public Production Release Verification (`dpl_GFwWUTnUcvu8Ps6vumA34oMswLN7`, `https://briefready-teal.vercel.app/`):**
+  1. Verified anonymous `HTTP 200` on `https://briefready-teal.vercel.app/`, `HTTP 302` Vercel Authentication gates on historical/per-deployment URLs (`briefready-3rujzazcj-optimus-9.vercel.app`, `briefready-fu5vclz7g-optimus-9.vercel.app`, `briefready-optimus-9.vercel.app`, `briefready-641twxtcx-optimus-9.vercel.app`), `ENGINE_RELEASE_VERIFIED` active in the served JS bundle (`/assets/index-C7qLDZPx.js`), `VITE_BRIEFREADY_PROVIDER_DISCLOSURE` + adult/region disclosures compiled in, zero exposed API keys, and live WAF edge filtering (`403` for `GET`, missing `Origin`, foreign `Origin`, missing `Sec-Fetch-Site`; `400 CONSENT_REQUIRED` on unconsented same-origin `POST` from `IN` with zero Gemini quota consumed).
+  2. Live interactive Chrome DevTools playback directly against `https://briefready-teal.vercel.app/` remains to be run once Chrome remote debugging is active (`DevToolsActivePort` was unavailable on the release host; identical local browser QA passed on the exact deployed application code).
+  3. Non-blocking UI polish items (`GET /favicon.ico` asset on initial load without cache/reload, Review Audit desktop sticky source card internal fold on 3+ items, generic repeated action button `aria-label`s, and the unquoted item reason prefix repetition noted under Known Limitations).
 
 ---
 
@@ -121,6 +124,8 @@ Executed via Chrome DevTools against the local Vite dev server (`0` `/api/map-re
 
 ## Known Limitations
 
+- **Live AI Free-Tier Quota, Regional Gate & Same-Origin Friction:** Public Live AI (`/api/map-request`) runs on a shared Google AI Studio free-tier project quota (`gemini-3.5-flash-lite`, `15 RPM` / `250,000 TPM` / `500 RPD` at release) with Vercel Hobby WAF enforcement (`5 req / 60s` per IP, an **India (`IN`) allowlist** on `/api/map-request`, and same-origin `POST` header checks as abuse friction rather than authentication). Because Vercel Hobby functions are stateless with no external KV store and no global cross-IP WAF quota rule, heavy multi-IP usage can exhaust the daily project quota (`HTTP 429`), and requests outside India or without same-origin browser headers receive `HTTP 403` on `/api/map-request`. Whenever Live AI is unavailable, blocked, or unconsented, **Offline Demo** and **Manual Mode** remain fully functional in-browser worldwide with zero AI calls.
+- **Eligible Adult & Synthetic-Input Scope Only:** Under Google Gemini Unpaid Services terms, Live AI is intended strictly for eligible adults (`18+`) using synthetic or appropriately redacted inputs (no PII, confidential client material, or credentials).
 - **Session-Local Persistence Only:** BriefReady uses in-memory session state with no database or user accounts.
 - **Curated 8-Module Scope:** Domain requests outside the 8 MVP modules stay surfaced strictly as review-only `unmappedCandidates` and never become builder deliverables automatically.
 - **Blocker Status Is Not Sign-Off Proof:** `"No known critical blockers (human review still required)"` indicates zero open `Blocker` decisions or unresolved conflicts in the active graph — human sign-off and client confirmation are always mandatory.
