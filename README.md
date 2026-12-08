@@ -8,7 +8,8 @@ BriefReady turns messy, ambiguous client project requests into evidence-backed d
 
 ## Live Deployment & Judge Demo Link
 
-- **Deployment / Demo URL:** *Pending final judge-verified deployment (Sushovan will deploy the approved release from `release/round2-final` to Vercel for live hosted verification).*
+- **Protected Preview Deployment URL:** https://briefready-3rujzazcj-optimus-9.vercel.app/ (`dpl_Dv2grX2Cn6AsZk3Me1hnkJ8nHmqo`, deployed from commit `8ada7d78aa402270528dbd2d741f002942f18533`)
+- **Access Requirements (Not Anonymously Public):** Protected behind **Vercel Authentication (`All Deployments`)** and a per-IP WAF rate limit (`5 req / 60s` on `/api/map-request`). Anonymous unauthenticated requests return `HTTP 302` to Vercel SSO, and this GitHub repository is currently private (`Optimus-9/CodeAstra---BriefReady`). Judge access requires either an authenticated Vercel session / controlled live demonstration or a separate keyless public deployment (`Manual Mode` + `Offline Demo`).
 
 ---
 
@@ -95,8 +96,8 @@ Executed via Chrome DevTools against the local Vite dev server (`0` `/api/map-re
      - Unresolved fields literally rendered as `"To be confirmed"`.
      - Inline `Timeline & Deadline` factual edit (`"Target launch: December 20, 2026"`) preserved explicit `user_edited_unverified` / `unverified_fact` warnings and `Verified baseline: To be confirmed` without resolving the deadline blocker.
      - Zero hypothetical ScopeLens deliverables or dependencies leaked into either export format.
-- **Remaining Item Pending Final Hosted Deployment:**
-  1. Live hosted browser E2E check against Sushovan's final deployed Vercel `/api/map-request` endpoint (with `VITE_BRIEFREADY_PROVIDER_DISCLOSURE` configured).
+- **Remaining Items After Protected Preview Deployment (`dpl_Dv2grX2Cn6AsZk3Me1hnkJ8nHmqo`):**
+  1. Authenticated interactive browser session verification on the final protected Preview URL (`https://briefready-3rujzazcj-optimus-9.vercel.app/` — non-generating hosted UI, Manual Mode, Offline Demo, ScopeLens, and export sanity check; deployment metadata, file/lambda manifest, `All Deployments` `302` gate, WAF, and Preview-only environment configuration are verified).
   2. Non-blocking UI polish items (`GET /favicon.ico` asset on initial load without cache/reload, Review Audit desktop sticky source card internal fold on 3+ items, generic repeated action button `aria-label`s, and the unquoted item reason prefix repetition noted under Known Limitations).
 
 ---
