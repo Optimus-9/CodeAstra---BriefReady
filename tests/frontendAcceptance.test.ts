@@ -282,5 +282,27 @@ describe('frontend integrated acceptance checks (merged 7cdf8d1 engine)', () => 
     expect(scopeHtml).toContain('Actual baseline');
     expect(scopeHtml).toContain('Simulated override');
     expect(scopeHtml).toContain('1 hypothetical override active');
+
+    // Pruned descendant in selections prop renders non-blocking invalidation notice + valid manual_approval work immediately
+    const salonForParentSwitch = evaluateProjectState({
+      originalRequest: SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText,
+      mapping: MOCK_MAPPINGS.salon_scopelens,
+      mappingMode: 'ai',
+    });
+    const switchedScopeHtml = renderToStaticMarkup(
+      createElement(ScopeLens, {
+        p: salonForParentSwitch,
+        selections: {
+          booking_workflow: ['manual_approval'],
+          reservation_state: ['managed_db'],
+        },
+        setSelections: () => {},
+        onNext: () => {},
+      })
+    );
+    expect(switchedScopeHtml).toContain('Appointment request submission form');
+    expect(switchedScopeHtml).toContain('Invalidated or incompatible selections cleared:');
+    expect(switchedScopeHtml).toContain('reservation_state');
+    expect(switchedScopeHtml).not.toContain('Choose compatible options to continue.');
   });
 });

@@ -1,5 +1,6 @@
 import { reconcileScopeLens } from '../engine';
 import type {
+  InvalidatedScopeLensSelection,
   ProjectState,
   ScopeLensReconciliation,
   ScopeLensSelection,
@@ -28,7 +29,8 @@ export function extractHypotheticalSelections(
 
 /**
  * Evaluates a ScopeLens option change exclusively through the canonical engine
- * `reconcileScopeLens` API and returns the reconciled hypothetical overrides.
+ * `reconcileScopeLens` API and returns the clean converged reconciliation (with
+ * pruned descendants removed) alongside any non-blocking invalidation notices.
  */
 export function applyScopeLensChange(
   actualState: ProjectState,
@@ -38,6 +40,7 @@ export function applyScopeLensChange(
 ): {
   reconciliation: ScopeLensReconciliation;
   nextSelections: ScopeLensSelection;
+  invalidatedSelections: InvalidatedScopeLensSelection[];
 } {
   const rawNext: ScopeLensSelection = { ...currentSelections };
   if (options.length > 0) {
@@ -46,9 +49,42 @@ export function applyScopeLensChange(
     delete rawNext[decisionId];
   }
 
-  const reconciliation = reconcileScopeLens(actualState, rawNext);
+  const initial = reconcileScopeLens(actualState, rawNext);
+  const nextSelections = extractHypotheticalSelections(initial);
+  const reconciliation =
+    initial.invalidatedSelections.length > 0
+      ? reconcileScopeLens(actualState, nextSelections)
+      : initial;
+
   return {
     reconciliation,
-    nextSelections: extractHypotheticalSelections(reconciliation),
+    nextSelections,
+    invalidatedSelections: initial.invalidatedSelections,
+  };
+}
+
+/**
+ * Resolves the authoritative ScopeLens view model from `reconcileScopeLens`,
+ * ensuring invalidated selections never block valid reconciled potential work.
+ */
+export function resolveScopeLensView(
+  actualState: ProjectState,
+  selections: ScopeLensSelection
+): {
+  reconciliation: ScopeLensReconciliation;
+  reconciledHypotheticalSelections: ScopeLensSelection;
+  invalidatedSelections: InvalidatedScopeLensSelection[];
+} {
+  const initial = reconcileScopeLens(actualState, selections);
+  const reconciledHypotheticalSelections = extractHypotheticalSelections(initial);
+  const reconciliation =
+    initial.invalidatedSelections.length > 0
+      ? reconcileScopeLens(actualState, reconciledHypotheticalSelections)
+      : initial;
+
+  return {
+    reconciliation,
+    reconciledHypotheticalSelections,
+    invalidatedSelections: initial.invalidatedSelections,
   };
 }
