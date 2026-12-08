@@ -24,8 +24,8 @@ import {
 } from '../src/components/Workspace';
 
 describe('frontend integrated acceptance checks (merged 7cdf8d1 engine)', () => {
-  it('preserves the release gate ENGINE_RELEASE_VERIFIED = false until coordinated acceptance', () => {
-    expect(ENGINE_RELEASE_VERIFIED).toBe(false);
+  it('enables ENGINE_RELEASE_VERIFIED = true after coordinated team acceptance', () => {
+    expect(ENGINE_RELEASE_VERIFIED).toBe(true);
   });
 
   it('requires explicit human review before confirmed deliverables enter checklist and supports independent capability + item rejection', () => {

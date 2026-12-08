@@ -32,7 +32,7 @@ import { applyScopeLensChange, resolveScopeLensView } from '../utils/scopeLensSt
 
 // Integration gates: change only after the engine/API owners confirm fixes and acceptance tests pass.
 // These are not runtime switches: a demo must not misrepresent old engine output as final scope.
-export const ENGINE_RELEASE_VERIFIED = false;
+export const ENGINE_RELEASE_VERIFIED = true;
 export const PROVIDER_DISCLOSURE = getProviderDisclosureConfig();
 export const actors: ActorType[] = ['customer', 'staff', 'admin', 'client', 'builder', 'general'];
 export const owners: OwnerRole[] = ['builder', 'client', 'shared'];

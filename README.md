@@ -8,7 +8,7 @@ BriefReady turns messy, ambiguous client project requests into evidence-backed d
 
 ## Live Deployment & Judge Demo Link
 
-- **Deployment / Demo URL:** *Pending final judge-verified deployment (awaiting final `ENGINE_RELEASE_VERIFIED` release sign-off, live hosted browser check, and coordinated Vercel deployment from `release/round2-final`).*
+- **Deployment / Demo URL:** *Pending final judge-verified deployment (Sushovan will deploy the approved release from `release/round2-final` to Vercel for live hosted verification).*
 
 ---
 
@@ -31,7 +31,7 @@ BriefReady separates **untrusted semantic extraction** from **deterministic scop
 
 - **Immutable Original Request:** `originalRequest` is preserved verbatim and never overwritten by AI guesses, human edits, replies, or ScopeLens simulations.
 - **Verbatim Substring Verification ([`src/engine/quoteVerifier.ts`](src/engine/quoteVerifier.ts)):** Every AI-extracted capability, item, and vague term must pass exact substring matching (`sourceText.slice(start, end) === quote`). LLM character offsets are never trusted; unverified quotes are downgraded as `unverified_quote` and blocked from confirmed scope, while repeated matches require explicit span disambiguation (`ambiguous_evidence`).
-- **Human-Review Gate:** AI candidates (`ai_candidate`), rejected items, and unverified manual brief edits (`user_edited_unverified`) never enter confirmed deliverables checklist output. Unresolved brief fields render literally as **`"To be confirmed"`**, and export remains disabled while `ENGINE_RELEASE_VERIFIED === false` ([`src/components/Workspace.tsx`](src/components/Workspace.tsx)).
+- **Human-Review Gate:** AI candidates (`ai_candidate`), rejected items, and unverified manual brief edits (`user_edited_unverified`) never enter confirmed deliverables checklist output. Unresolved brief fields render literally as **`"To be confirmed"`**, and with **`ENGINE_RELEASE_VERIFIED = true`** enabled after coordinated team acceptance ([`src/components/Workspace.tsx`](src/components/Workspace.tsx)), export unlocks only when all pending capabilities, confirmed requirements, and conflicts are resolved.
 - **Offline Manual Mode:** [`createManualMapping`](src/engine/graphEngine.ts) and local fixture presets ([`src/data/mockMappings.ts`](src/data/mockMappings.ts)) run the complete reasoning engine in-browser with zero network calls.
 - **Non-Mutating ScopeLens:** `reconcileScopeLens` and `simulateScopeLens` execute strictly on deep clones in memory with zero confirmed-state mutation and zero API calls.
 - **Server-Held Gemini Key:** `GEMINI_API_KEY` stays strictly server-side inside [`api/_lib/llmAdapter.ts`](api/_lib/llmAdapter.ts) behind Vercel serverless endpoint [`api/map-request.ts`](api/map-request.ts) and is never bundled into frontend code.
@@ -83,17 +83,21 @@ npm run dev         # Local Vite dev server (http://localhost:5173/)
 
 ### Integrated Local Browser QA Status (`http://localhost:5173/`, Offline Mode)
 
-Executed via Chrome DevTools against the local Vite dev server (`0` `/api/map-request` calls, `0` uncaught JS/page errors; only initial `GET /favicon.ico` 404):
+Executed via Chrome DevTools against the local Vite dev server (`0` `/api/map-request` calls, `0` uncaught JS/page errors):
 
-- **Passed (Desktop `1440x900` & Mobile `390x844` ScopeLens & Core Flow):**
+- **Release-Gate & Core Offline Workflow (`ENGINE_RELEASE_VERIFIED = true`):**
   1. Empty-intake `"Run Offline Demo (sample only)"` button renders with muted disabled styling.
   2. Offline Manual Mode (`Build a salon website where customers can request appointments. No customer accounts.`), capability/item review controls, local client replies updating adaptive follow-ups & Known Blockers, unresolved `"To be confirmed"` fields, and unverified inline edit provenance.
-  3. **ScopeLens 4-step regression:** switching `booking_workflow` from `live_reservation` (with `reservation_state = managed_db`) back to `manual_approval` prunes `reservation_state` cleanly via `reconcileScopeLens`, preserves unrelated compatible selections (`target_deadline`), updates **`"Potential additional work"` immediately** with `manual_approval` deliverables and zero stale incompatibility errors, still validates/surfaces genuine policy and multi-select incompatibility errors (e.g., `required_account` under verified `non_mandatory` access, `email_forward` + `undecided`), leaves confirmed scope/brief/blockers 100% immutable, and lays out cleanly on `390x844` mobile.
-  4. **`ENGINE_RELEASE_VERIFIED === false` export gate:** `"Copy reviewed brief"` stays disabled with the explicit release-gate warning even after all pending requirements and capabilities are human-verified.
-- **Unexecuted / Remaining Items Pending Hosted Release Verification:**
-  1. Live hosted browser E2E check against deployed `/api/map-request` (with `VITE_BRIEFREADY_PROVIDER_DISCLOSURE` configured).
-  2. Raw Markdown / Plain-text clipboard output inspection and export verification once `ENGINE_RELEASE_VERIFIED` is intentionally flipped to `true` after coordinated sign-off.
-  3. Non-blocking UI polish items noted earlier (`GET /favicon.ico` asset missing, Review Audit desktop sticky source card internal fold on 3+ items, generic repeated action button `aria-label`s).
+  3. **ScopeLens 4-step regression (Desktop `1440x900` & Mobile `390x844`):** switching `booking_workflow` from `live_reservation` (with `reservation_state = managed_db`) back to `manual_approval` prunes `reservation_state` cleanly via `reconcileScopeLens`, preserves unrelated compatible selections (`target_deadline`), updates **`"Potential additional work"` immediately** with `manual_approval` deliverables and zero stale incompatibility errors, surfaces genuine policy and multi-select incompatibility errors, and leaves confirmed scope/brief/blockers 100% immutable.
+  4. **Plain-text & Markdown Export Verification (`1440x900`, `0` console errors):** Verified `"Copy reviewed brief"` stays disabled while pending reviews remain (`Pending AI requirements: 4 · Pending capabilities: 3`), unlocks once reviews complete (`Reviewed draft — client sign-off still required.`), and confirmed via both **Markdown** and **Plain-text** clipboard outputs:
+     - Confirmed-only deliverables (approved items included; rejected `"Extra catalog gallery"` and unquoted unreviewed `"Client supplies salon photos"` excluded).
+     - Exclusions (`"No customer accounts."`) and client dependencies (`"To be confirmed"`) kept in separate sections.
+     - Unresolved fields literally rendered as `"To be confirmed"`.
+     - Inline `Timeline & Deadline` factual edit (`"Target launch: December 20, 2026"`) preserved explicit `user_edited_unverified` / `unverified_fact` warnings and `Verified baseline: To be confirmed` without resolving the deadline blocker.
+     - Zero hypothetical ScopeLens deliverables or dependencies leaked into either export format.
+- **Remaining Item Pending Final Hosted Deployment:**
+  1. Live hosted browser E2E check against Sushovan's final deployed Vercel `/api/map-request` endpoint (with `VITE_BRIEFREADY_PROVIDER_DISCLOSURE` configured).
+  2. Non-blocking UI polish items (`GET /favicon.ico` asset on initial load without cache/reload, Review Audit desktop sticky source card internal fold on 3+ items, generic repeated action button `aria-label`s, and the unquoted item reason prefix repetition noted under Known Limitations).
 
 ---
 
@@ -119,3 +123,4 @@ Executed via Chrome DevTools against the local Vite dev server (`0` `/api/map-re
 - **Session-Local Persistence Only:** BriefReady uses in-memory session state with no database or user accounts.
 - **Curated 8-Module Scope:** Domain requests outside the 8 MVP modules stay surfaced strictly as review-only `unmappedCandidates` and never become builder deliverables automatically.
 - **Blocker Status Is Not Sign-Off Proof:** `"No known critical blockers (human review still required)"` indicates zero open `Blocker` decisions or unresolved conflicts in the active graph — human sign-off and client confirmation are always mandatory.
+- **Repeated Prefix on Unquoted Manual Items:** When an unquoted Manual Mode requirement (`absent_evidence` / `user_edited_unverified`) stays in session state across subsequent review or reply updates, [`reconstructMappingFromState`](src/engine/graphEngine.ts) re-evaluates through `verifyMappingCandidates` ([`src/engine/quoteVerifier.ts`](src/engine/quoteVerifier.ts)), prepending `"Unverified addition without source quote: "` again onto that item's `reason` string. Confirmation blocking, evidence status, and exported briefs remain unaffected; left untouched to avoid modifying frozen engine files post-freeze.
