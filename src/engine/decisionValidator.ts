@@ -30,15 +30,36 @@ export interface DecisionRegistrySyntaxResult {
   errors: string[];
 }
 
+/** Checks whether an item's actor is semantically compatible with a decision node's actor. */
+export function isActorCompatibleWithDecision(
+  itemActor: ActorType,
+  decisionActor: ActorType
+): boolean {
+  if (itemActor === decisionActor) return true;
+  if (itemActor === 'general' || decisionActor === 'general') return true;
+  if (
+    (itemActor === 'staff' || itemActor === 'admin') &&
+    (decisionActor === 'staff' || decisionActor === 'admin')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Validates static registry syntax for a decision binding (`decisionId` exists,
  * `selectedOptions` belong to that decision, `allowMultiple` and `incompatiblePairs`
- * are satisfied). Independent of dynamic capability/parent activation state so valid
- * temporarily inactive bindings can be retained without premature destruction.
+ * are satisfied, plus optional actor/capability compatibility). Independent of dynamic
+ * capability/parent activation state so valid temporarily inactive bindings can be retained
+ * without premature destruction.
  */
 export function validateDecisionRegistrySyntax(
   decisionId: string,
-  selectedOptions?: string[]
+  selectedOptions?: string[],
+  options?: {
+    itemActor?: ActorType;
+    itemCapabilityId?: CapabilityId;
+  }
 ): DecisionRegistrySyntaxResult {
   const decision = getDecisionNode(decisionId);
   if (!decision) {
@@ -51,6 +72,23 @@ export function validateDecisionRegistrySyntax(
   }
 
   const errors: string[] = [];
+  if (
+    options?.itemActor &&
+    !isActorCompatibleWithDecision(options.itemActor, decision.actor)
+  ) {
+    errors.push(
+      `Actor mismatch: item actor '${options.itemActor}' cannot resolve decision '${decisionId}' (expected '${decision.actor}').`
+    );
+  }
+  if (
+    options?.itemCapabilityId &&
+    decision.capabilityId &&
+    options.itemCapabilityId !== decision.capabilityId
+  ) {
+    errors.push(
+      `Capability mismatch: item capability '${options.itemCapabilityId}' does not match decision '${decisionId}' (expected '${decision.capabilityId}').`
+    );
+  }
   const uniqueOpts = Array.from(new Set(selectedOptions ?? []));
   const validOptionMap = new Map(
     (decision.options ?? []).map((opt) => [opt.id, opt])
@@ -118,6 +156,8 @@ export interface ValidateDecisionSelectionParams {
   requirements?: RequirementItem[];
   selectedOptionsByDecision: Map<string, string[]>;
   activeDecisionIds?: Set<string>;
+  itemActor?: ActorType;
+  itemCapabilityId?: CapabilityId;
 }
 
 /** Deterministic deep clone helper (zero external dependencies). */
@@ -249,6 +289,10 @@ export function hasNonMandatoryAuthPolicy(
   capabilityId: CapabilityId,
   actor: ActorType
 ): boolean {
+  if (isCapabilityActorExcluded(capabilities, capabilityId, actor)) {
+    return false;
+  }
+
   const capPolicy = capabilities.some(
     (c) =>
       c.id === capabilityId &&
@@ -269,6 +313,9 @@ export function hasNonMandatoryAuthPolicy(
       r.actor === actor &&
       (r.field === 'mandatory_customer_accounts_exclusion' ||
         /\b(not\s+need|not\s+mandatory|not\s+required|non-mandatory|optional)\b/i.test(
+          r.value
+        ) ||
+        /\bwithout\s+(needing\s+|creating\s+|requiring\s+|having\s+)?(an?\s+)?(customer\s+)?accounts?\b/i.test(
           r.value
         ))
   );
@@ -474,9 +521,14 @@ export function validateDecisionSelection(
     requirements = [],
     selectedOptionsByDecision,
     activeDecisionIds,
+    itemActor,
+    itemCapabilityId,
   } = params;
 
-  const syntax = validateDecisionRegistrySyntax(decisionId, selectedOptions);
+  const syntax = validateDecisionRegistrySyntax(decisionId, selectedOptions, {
+    itemActor,
+    itemCapabilityId,
+  });
   const decision = syntax.decision;
   if (!decision) {
     return {

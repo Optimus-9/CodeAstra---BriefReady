@@ -11,6 +11,7 @@ export {
 export {
   cloneValue,
   getCapabilityApplicability,
+  isActorCompatibleWithDecision,
   isCapabilityActorExcluded,
   hasNonMandatoryAuthPolicy,
   resolveActiveDecisionGraph,

@@ -31,11 +31,11 @@
     {
       "id": "orders",
       "name": "Orders & Fulfillment",
-      "semanticDescription": "Cart or direct order workflows, delivery versus pickup/collection fulfillment, and order status notifications.",
+      "semanticDescription": "Cart or direct order workflows, product customization, delivery versus pickup/collection fulfillment, and order status notifications.",
       "defaultActor": "customer",
       "supportsActorExclusion": true,
-      "entryDecisionIds": ["order_workflow", "order_fulfillment", "order_status_updates"],
-      "keywords": ["order", "cart", "checkout", "delivery", "pickup", "shipping", "fulfillment", "store"]
+      "entryDecisionIds": ["order_workflow", "order_fulfillment", "order_customization", "order_status_updates"],
+      "keywords": ["order", "cart", "checkout", "delivery", "pickup", "shipping", "fulfillment", "store", "custom", "customization"]
     },
     {
       "id": "payments",
@@ -768,12 +768,18 @@
         {
           "id": "delivery",
           "label": "Shipping / local delivery",
-          "description": "Collects delivery address and shipping rules."
+          "description": "Collects delivery address and shipping rules.",
+          "activatesDecisions": ["order_delivery_details"],
+          "potentialDeliverables": ["Delivery address capture & shipping/delivery fee calculation"],
+          "potentialDependencies": ["Confirmed delivery zones, carrier rules, and fee schedule"]
         },
         {
           "id": "pickup_collection",
           "label": "In-store pickup / collection",
-          "description": "Customer picks up from a designated location."
+          "description": "Customer picks up from a designated location.",
+          "activatesDecisions": ["order_pickup_details"],
+          "potentialDeliverables": ["Pickup location selection & collection notice flow"],
+          "potentialDependencies": ["Confirmed pickup address, pickup hours, and ready-notice process"]
         },
         {
           "id": "digital",
@@ -791,6 +797,192 @@
         ["delivery", "undecided"],
         ["pickup_collection", "undecided"],
         ["digital", "undecided"]
+      ]
+    },
+    {
+      "id": "order_delivery_details",
+      "capabilityId": "orders",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "order_delivery_details",
+      "dependsOn": [
+        {
+          "decisionId": "order_fulfillment",
+          "optionIds": ["delivery"]
+        }
+      ],
+      "question": "What delivery zones, carrier or flat-rate fee rules, and delivery address fields apply?",
+      "reason": "Delivery fulfillment requires clear coverage boundaries, fees, and address validation before implementation.",
+      "options": [
+        {
+          "id": "flat_local_delivery",
+          "label": "Flat-rate local delivery",
+          "description": "Fixed local fee within defined delivery zones."
+        },
+        {
+          "id": "carrier_shipping_zones",
+          "label": "Carrier / zone-based shipping",
+          "description": "Shipping rates calculated by region, weight, or carrier tier."
+        },
+        {
+          "id": "other",
+          "label": "Other custom delivery rules",
+          "description": "Client specifies custom delivery boundaries and fee structure.",
+          "isOpenEnded": true
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Delivery rules remain open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["flat_local_delivery", "carrier_shipping_zones"],
+        ["flat_local_delivery", "other"],
+        ["carrier_shipping_zones", "other"],
+        ["flat_local_delivery", "undecided"],
+        ["carrier_shipping_zones", "undecided"],
+        ["other", "undecided"]
+      ]
+    },
+    {
+      "id": "order_pickup_details",
+      "capabilityId": "orders",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "order_pickup_details",
+      "dependsOn": [
+        {
+          "decisionId": "order_fulfillment",
+          "optionIds": ["pickup_collection"]
+        }
+      ],
+      "question": "Which pickup location(s), collection hours, and ready-for-pickup notice apply?",
+      "reason": "In-store pickup requires defined location details and handoff windows without assuming delivery rules.",
+      "options": [
+        {
+          "id": "single_store_hours",
+          "label": "Single pickup location & store hours",
+          "description": "Customers collect orders from one location during listed hours."
+        },
+        {
+          "id": "scheduled_pickup_slots",
+          "label": "Scheduled pickup windows / multi-location",
+          "description": "Customers select collection time slots or location at checkout."
+        },
+        {
+          "id": "other",
+          "label": "Other pickup arrangement",
+          "description": "Client specifies custom pickup location and timing rules.",
+          "isOpenEnded": true
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Pickup logistics remain open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["single_store_hours", "scheduled_pickup_slots"],
+        ["single_store_hours", "other"],
+        ["scheduled_pickup_slots", "other"],
+        ["single_store_hours", "undecided"],
+        ["scheduled_pickup_slots", "undecided"],
+        ["other", "undecided"]
+      ]
+    },
+    {
+      "id": "order_customization",
+      "capabilityId": "orders",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "order_customization",
+      "question": "Do customers customize products or requests when ordering, or order standard catalog items only?",
+      "reason": "Establishes whether customizable option inputs must be supported without assuming cart vs. order-form workflow or pricing automation.",
+      "options": [
+        {
+          "id": "customization_required",
+          "label": "Customizable products / orders",
+          "description": "Customers specify custom options, measurements, or attributes when ordering.",
+          "activatesDecisions": ["order_customization_details"],
+          "potentialDeliverables": [
+            "Configurable customization inputs on order flow",
+            "Validation rules for customer-entered specifications"
+          ],
+          "potentialDependencies": [
+            "Approved list of customizable attributes, valid ranges, and lead-time rules"
+          ]
+        },
+        {
+          "id": "standard_only",
+          "label": "Standard catalog items only",
+          "description": "Customers select predefined catalog items with no customization inputs.",
+          "suppressesDecisions": ["order_customization_details"]
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Order customization requirement remains open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["customization_required", "standard_only"],
+        ["customization_required", "undecided"],
+        ["standard_only", "undecided"]
+      ]
+    },
+    {
+      "id": "order_customization_details",
+      "capabilityId": "orders",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "order_customization_details",
+      "dependsOn": [
+        {
+          "decisionId": "order_customization",
+          "optionIds": ["customization_required"]
+        }
+      ],
+      "question": "Which customization options are supported, and how do they affect pricing, lead time, or input validation?",
+      "reason": "Clarifies exact customizable attributes and whether options change quoted price, turnaround time, or required field validation.",
+      "options": [
+        {
+          "id": "fixed_preset_options",
+          "label": "Fixed option selectors (no dynamic pricing)",
+          "description": "Predefined size, finish, or variant choices with standard validation."
+        },
+        {
+          "id": "pricing_lead_time_rules",
+          "label": "Custom specifications with price/lead-time & validation rules",
+          "description": "Custom inputs that adjust item pricing, production lead times, and field bounds."
+        },
+        {
+          "id": "other",
+          "label": "Other custom specification rules",
+          "description": "Client defines specific customization options, price adjustments, and lead-time constraints.",
+          "isOpenEnded": true
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Customization option details remain open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["fixed_preset_options", "pricing_lead_time_rules"],
+        ["fixed_preset_options", "other"],
+        ["pricing_lead_time_rules", "other"],
+        ["fixed_preset_options", "undecided"],
+        ["pricing_lead_time_rules", "undecided"],
+        ["other", "undecided"]
       ]
     },
     {
@@ -829,13 +1021,15 @@
       "priority": "Blocker",
       "field": "payment_requirement",
       "question": "Is online payment checkout required at launch, or will payments be handled via invoice or in person?",
-      "reason": "Online checkout introduces gateway compliance, webhooks, and refund handling.",
+      "reason": "Online checkout introduces payment method selection, gateway compliance, webhooks, and refund handling.",
       "options": [
         {
           "id": "online_checkout",
-          "label": "Online card/wallet checkout",
-          "description": "Customers pay online via a payment processor.",
-          "activatesDecisions": ["payment_gateway", "refund_cancellation_policy"]
+          "label": "Online payment checkout",
+          "description": "Customers complete payment online through the application.",
+          "activatesDecisions": ["payment_methods", "payment_gateway", "refund_cancellation_policy"],
+          "potentialDeliverables": ["Online checkout integration"],
+          "potentialDependencies": ["Approved payment methods, merchant gateway keys, and refund policy"]
         },
         {
           "id": "invoice_or_offline",
@@ -859,7 +1053,61 @@
         ["online_checkout", "no_online_payment"],
         ["online_checkout", "invoice_or_offline"],
         ["online_checkout", "undecided"],
+        ["invoice_or_offline", "no_online_payment"],
+        ["invoice_or_offline", "undecided"],
         ["no_online_payment", "undecided"]
+      ]
+    },
+    {
+      "id": "payment_methods",
+      "capabilityId": "payments",
+      "actor": "customer",
+      "owner": "shared",
+      "priority": "Important",
+      "field": "payment_methods",
+      "allowMultiple": true,
+      "dependsOn": [
+        {
+          "decisionId": "payment_requirement",
+          "optionIds": ["online_checkout"]
+        }
+      ],
+      "question": "Which online payment methods must be supported (cards, digital wallets, or bank/local transfers)?",
+      "reason": "Online checkout does not imply specific payment methods; gateway setup and checkout UI depend on accepted methods.",
+      "options": [
+        {
+          "id": "cards",
+          "label": "Credit / debit cards",
+          "description": "Standard online card checkout."
+        },
+        {
+          "id": "digital_wallets",
+          "label": "Digital wallets (Apple Pay / Google Pay)",
+          "description": "Express wallet checkout options."
+        },
+        {
+          "id": "bank_or_local_methods",
+          "label": "Bank transfer / local methods (e.g., UPI, ACH, SEPA)",
+          "description": "Regional account-to-account or local transfer methods."
+        },
+        {
+          "id": "other",
+          "label": "Other payment methods",
+          "description": "Client specifies additional online payment methods.",
+          "isOpenEnded": true
+        },
+        {
+          "id": "undecided",
+          "label": "Undecided",
+          "description": "Online payment methods remain open.",
+          "isOpenEnded": true
+        }
+      ],
+      "incompatiblePairs": [
+        ["cards", "undecided"],
+        ["digital_wallets", "undecided"],
+        ["bank_or_local_methods", "undecided"],
+        ["other", "undecided"]
       ]
     },
     {

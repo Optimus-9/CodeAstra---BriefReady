@@ -215,7 +215,12 @@ function detectReplyConflict(
       const selectsCustomerAccount =
         reply.decisionId === 'customer_authentication' &&
         selectedOptions.some(
-          (opt) => opt === 'required_account' || opt === 'optional_account'
+          (opt) =>
+            opt === 'required_account' ||
+            opt === 'optional_account' ||
+            (opt !== 'guest_only' &&
+              reply.text.trim().length > 0 &&
+              !hasNegationPrefix(reply.text))
         );
       if (
         selectsCustomerAccount ||
@@ -242,6 +247,7 @@ function detectReplyConflict(
           opt !== 'guest_only' &&
           opt !== 'no_online_payment' &&
           opt !== 'no_deposit' &&
+          opt !== 'standard_only' &&
           opt !== 'undecided' &&
           opt !== 'other'
       )
@@ -260,7 +266,7 @@ function detectReplyConflict(
       const lowerReply = reply.text.toLowerCase();
       const matched = keywords.filter((kw) => lowerReply.includes(kw));
       const affirmative =
-        /\b(must|need|require|required|enable|add|include|want|will)\b/i.test(
+        /\b(must|need|require|required|enable|add|include|want|will|support|build|create|accept|allow|launch|offer|provide|use)\b/i.test(
           reply.text
         ) && !hasNegationPrefix(reply.text);
       if (matched.length >= 2 && affirmative) {
@@ -278,7 +284,14 @@ function detectReplyConflict(
   if (
     isNonMandatoryCustomerAuth &&
     ((reply.decisionId === 'customer_authentication' &&
-      selectedOptions.includes('required_account')) ||
+      selectedOptions.some(
+        (opt) =>
+          opt === 'required_account' ||
+          (opt !== 'guest_only' &&
+            opt !== 'optional_account' &&
+            opt !== 'other' &&
+            opt !== 'undecided')
+      )) ||
       detectCustomerAccountPositiveIntent(reply.text))
   ) {
     return {
@@ -301,7 +314,12 @@ function detectReplyConflict(
     (detectCustomerAccountPositiveIntent(reply.text) ||
       (reply.decisionId === 'customer_authentication' &&
         selectedOptions.some(
-          (o) => o === 'required_account' || o === 'optional_account'
+          (o) =>
+            o === 'required_account' ||
+            o === 'optional_account' ||
+            (o !== 'guest_only' &&
+              reply.text.trim().length > 0 &&
+              !hasNegationPrefix(reply.text))
         )))
   ) {
     return {
@@ -318,20 +336,71 @@ function detectReplyConflict(
     const existingForDecision = activeRequirements.find(
       (r) =>
         isItemConfirmedInScope(r) &&
-        (r.decisionId === decision.id || r.field === decision.field)
+        ((r.decisionId === decision.id &&
+          (r.id.startsWith('req_reply_') ||
+            Boolean(r.selectedOptions?.some((o) => o !== 'undecided' && o !== 'other')))) ||
+          (!r.decisionId && r.field === decision.field))
     );
     if (existingForDecision) {
+      const replySyntax = validateDecisionRegistrySyntax(
+        decision.id,
+        selectedOptions
+      );
+
+      if (selectedOptions.length > 0 && !replySyntax.valid) {
+        return {
+          id: `conflict_${existingForDecision.id}_${reply.id}`,
+          existingItemId: existingForDecision.id,
+          replyId: reply.id,
+          description: `Reply contains invalid option(s) (${selectedOptions.join(', ')}) conflicting with already-confirmed ${decision.field} ("${existingForDecision.value}").`,
+          resolved: false,
+        };
+      }
+
+      const isUndecidedAttempt =
+        replySyntax.openEndedOptions.includes('undecided') ||
+        (selectedOptions.length === 0 &&
+          /^(undecided|tbd|to be confirmed|not sure|unsure|haven't decided|have not decided|we have not decided|not decided yet|open)/i.test(
+            reply.text.trim()
+          ));
+      if (isUndecidedAttempt) {
+        return {
+          id: `conflict_${existingForDecision.id}_${reply.id}`,
+          existingItemId: existingForDecision.id,
+          replyId: reply.id,
+          description: `Reply leaves already-confirmed ${decision.field} ("${existingForDecision.value}") undecided. Human resolution required.`,
+          resolved: false,
+        };
+      }
+
+      const sameConcreteSet =
+        replySyntax.concreteOptions.length > 0 &&
+        existingForDecision.selectedOptions &&
+        existingForDecision.selectedOptions.length === replySyntax.concreteOptions.length &&
+        replySyntax.concreteOptions.every((o) =>
+          existingForDecision.selectedOptions!.includes(o)
+        );
+      if (
+        sameConcreteSet &&
+        (reply.text.trim().length === 0 ||
+          formatReplyValue(decision, reply).trim().toLowerCase() ===
+            existingForDecision.value.trim().toLowerCase())
+      ) {
+        return null;
+      }
+
       const nextSummary = formatReplyValue(decision, reply);
       if (
-        nextSummary.trim().length > 0 &&
-        nextSummary.trim().toLowerCase() !==
-          existingForDecision.value.trim().toLowerCase()
+        replySyntax.openEndedOptions.includes('other') ||
+        (nextSummary.trim().length > 0 &&
+          nextSummary.trim().toLowerCase() !==
+            existingForDecision.value.trim().toLowerCase())
       ) {
         return {
           id: `conflict_${existingForDecision.id}_${reply.id}`,
           existingItemId: existingForDecision.id,
           replyId: reply.id,
-          description: `Reply ("${reply.text}") conflicts with already-confirmed ${decision.field} ("${existingForDecision.value}").`,
+          description: `Reply ("${reply.text || selectedOptions.join(', ')}") conflicts with already-confirmed ${decision.field} ("${existingForDecision.value}").`,
           resolved: false,
         };
       }
@@ -617,7 +686,11 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
 
     const syntax = validateDecisionRegistrySyntax(
       item.decisionId,
-      item.selectedOptions
+      item.selectedOptions,
+      {
+        itemActor: item.actor,
+        itemCapabilityId: item.capabilityId,
+      }
     );
     if (!syntax.valid) {
       item.status = 'Unclear';
@@ -694,9 +767,11 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
         requirements,
         selectedOptionsByDecision,
         activeDecisionIds: activeIds,
+        itemActor: item.actor,
+        itemCapabilityId: item.capabilityId,
       });
 
-      if (!validation.valid) {
+      if (!validation.valid || !validation.resolved || validation.concreteOptions.length === 0) {
         continue;
       }
 
@@ -704,22 +779,20 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
         item.polarity === 'negative_constraint' ? 'excluded' : 'applicable';
       activatedDecisionItemIds.add(item.id);
 
-      if (validation.resolved && validation.concreteOptions.length > 0) {
-        selectedOptionsByDecision.set(
-          item.decisionId,
-          validation.concreteOptions
-        );
-        progressed = true;
-        const dec = getDecisionNode(item.decisionId);
-        if (dec?.mergeGroup) {
-          for (const req of requirements) {
-            if (
-              req.status === 'Unclear' &&
-              req.mergeGroup === dec.mergeGroup &&
-              !req.supersededBy
-            ) {
-              req.supersededBy = item.id;
-            }
+      selectedOptionsByDecision.set(
+        item.decisionId,
+        validation.concreteOptions
+      );
+      progressed = true;
+      const dec = getDecisionNode(item.decisionId);
+      if (dec?.mergeGroup) {
+        for (const req of requirements) {
+          if (
+            req.status === 'Unclear' &&
+            req.mergeGroup === dec.mergeGroup &&
+            !req.supersededBy
+          ) {
+            req.supersededBy = item.id;
           }
         }
       }
@@ -747,6 +820,9 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
         if (supersededItem) {
           supersededItem.supersededBy = reply.id;
           supersededItem.applicability = 'inactive';
+          if (supersededItem.decisionId) {
+            selectedOptionsByDecision.delete(supersededItem.decisionId);
+          }
         }
         if (
           supersededItem?.capabilityId &&
@@ -756,7 +832,8 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
             if (
               cap.id === supersededItem.capabilityId &&
               cap.actor === supersededItem.actor &&
-              cap.applicability === 'excluded'
+              (cap.applicability === 'excluded' ||
+                cap.accessPolicy === 'non_mandatory')
             ) {
               cap.applicability = 'applicable';
               cap.accessPolicy = undefined;
@@ -764,7 +841,10 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
             }
           }
         }
-        if (existingConflict.existingItemId === 'cap_access_customer') {
+        if (
+          existingConflict.existingItemId === 'cap_access_customer' ||
+          existingConflict.existingItemId === 'cap_access_customer_non_mandatory'
+        ) {
           for (const cap of capabilities) {
             if (cap.id === 'access' && cap.actor === 'customer') {
               cap.applicability = 'applicable';
@@ -921,6 +1001,54 @@ function computeStateInternal(params: EvaluateProjectStateParams): ProjectState 
       reason: `Confirmed via recorded client reply (${reply.sourceNote}).`,
       reviewState: 'human_verified',
     });
+  }
+
+  // 5b. Prune stale descendant choices or inactive decision-bound replies after conflict supersession
+  let pruned = true;
+  let pruneIter = 0;
+  while (pruned && pruneIter < REGISTRY.decisions.length + 2) {
+    pruned = false;
+    pruneIter++;
+    const activeAfterReplies = resolveActiveDecisionGraph(
+      capabilities,
+      selectedOptionsByDecision
+    );
+    const activeIdSetAfterReplies = new Set(activeAfterReplies.map((d) => d.id));
+
+    for (const req of requirements) {
+      if (!req.decisionId || req.supersededBy) continue;
+      if (req.status !== 'Confirmed' || req.applicability !== 'applicable') continue;
+      if (req.polarity === 'negative_constraint') continue;
+
+      const stillActive = activeIdSetAfterReplies.has(req.decisionId);
+      const recheck = stillActive
+        ? validateDecisionSelection({
+            decisionId: req.decisionId,
+            selectedOptions: req.selectedOptions,
+            text: req.value,
+            acceptedAsSufficient: true,
+            capabilities,
+            requirements,
+            selectedOptionsByDecision,
+            activeDecisionIds: activeIdSetAfterReplies,
+            itemActor: req.actor,
+            itemCapabilityId: req.capabilityId,
+          })
+        : { valid: false };
+
+      if (!stillActive || !recheck.valid) {
+        if (selectedOptionsByDecision.has(req.decisionId)) {
+          selectedOptionsByDecision.delete(req.decisionId);
+        }
+        if (req.id.startsWith('req_reply_')) {
+          req.applicability = 'inactive';
+          req.supersededBy = 'superseded_branch';
+        } else {
+          req.applicability = 'conditional';
+        }
+        pruned = true;
+      }
+    }
   }
 
   // 6. Record manual brief edits with provenance distinguishing wording edits vs unsupported factual edits (P1-3)

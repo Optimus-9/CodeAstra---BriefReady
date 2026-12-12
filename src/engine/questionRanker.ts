@@ -88,8 +88,18 @@ export function rankClarificationQuestions(
 
   for (const item of items) {
     if (!isItemConfirmedInScope(item)) continue;
-    if (item.decisionId) confirmedDecisionIds.add(item.decisionId);
-    if (item.field) confirmedFields.add(item.field);
+    if (item.decisionId) {
+      const hasConcreteSelection = Boolean(
+        item.selectedOptions?.some((o) => o !== 'undecided' && o !== 'other')
+      );
+      const resolvedByReply = item.id.startsWith('req_reply_');
+      if (hasConcreteSelection || resolvedByReply) {
+        confirmedDecisionIds.add(item.decisionId);
+        if (item.field) confirmedFields.add(item.field);
+      }
+    } else if (item.field) {
+      confirmedFields.add(item.field);
+    }
     if (item.mergeGroup) resolvedMergeGroups.add(item.mergeGroup);
     if (item.decisionId && item.selectedOptions?.length) {
       effectiveSelected.set(item.decisionId, item.selectedOptions);
