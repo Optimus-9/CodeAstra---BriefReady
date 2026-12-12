@@ -29,6 +29,17 @@ import type {
 import { getProviderDisclosureConfig } from '../utils/privacy';
 import { getMapRequestBodyBytes, MAX_REQUEST_BODY_BYTES, MAX_REQUEST_CODE_UNITS } from '../utils/mapRequest';
 import { applyScopeLensChange, resolveScopeLensView } from '../utils/scopeLensState';
+import {
+  findNextPendingReviewTarget,
+  getWorkflowReadinessSummary,
+  groupReviewItems,
+  isActionableReviewRequirement,
+  reviewCapabilityDomId,
+  reviewRequirementDomId,
+  type ClientReplyDiffSummary,
+} from '../utils/guidedWorkflow';
+
+export type WorkspaceView = 'intake' | 'review' | 'scope' | 'questions' | 'brief' | 'manual';
 
 // Integration gates: change only after the engine/API owners confirm fixes and acceptance tests pass.
 // These are not runtime switches: a demo must not misrepresent old engine output as final scope.
@@ -127,6 +138,12 @@ export function CopyBox({ label, text, disabled = false }: { label: string; text
     }
   }
 
+  function selectFallbackText() {
+    field.current?.focus();
+    field.current?.select();
+    setMessage('Text selected. Press Ctrl+C or Cmd+C to copy.');
+  }
+
   return (
     <div className="copy-box">
       <button type="button" className="button" disabled={disabled || !text} onClick={() => void copy()}>
@@ -135,7 +152,17 @@ export function CopyBox({ label, text, disabled = false }: { label: string; text
       <span role="status" aria-live="polite" className="small">
         {message}
       </span>
-      {fallback && !disabled && <textarea ref={field} aria-label="Copyable text" readOnly value={text} rows={6} />}
+      {fallback && !disabled && (
+        <div className="stack">
+          <div className="toolbar">
+            <button type="button" className="button" onClick={selectFallbackText}>
+              Select fallback text
+            </button>
+            <span className="small muted">Press Ctrl+C (Windows) or Cmd+C (Mac) to copy.</span>
+          </div>
+          <textarea ref={field} aria-label="Copyable text" readOnly value={text} rows={6} />
+        </div>
+      )}
     </div>
   );
 }
@@ -167,14 +194,12 @@ function spanContext(source: string, span: EvidenceSpan): string {
 function Evidence({
   p,
   spans,
-  hasAmbiguousEvidence,
   evidenceStatus,
   unverifiedQuote,
   onPick,
 }: {
   p: ProjectState;
   spans: EvidenceSpan[];
-  hasAmbiguousEvidence?: boolean;
   evidenceStatus?: string;
   unverifiedQuote?: string;
   onPick: (span: EvidenceSpan) => void;
@@ -203,9 +228,6 @@ function Evidence({
             <button key={i} type="button" className="quote" onClick={() => onPick(s)}>
               “{s.quote}” <span aria-hidden="true">↗</span>
               <small className="muted"> · chars {s.start}–{s.end}</small>
-              {hasAmbiguousEvidence && (
-                <small className="warning-text"> · Repeated quote — choose occurrence below</small>
-              )}
             </button>
           ) : (
             <p key={i} className="warning-text">
@@ -281,6 +303,7 @@ function statusFor(r: RequirementItem) {
   if (r.reviewState === 'user_edited_unverified') return 'Unverified manual entry';
   if (r.hasAmbiguousEvidence) return `Ambiguous span · pending review`;
   if (r.reviewState === 'ai_candidate') return `Pending review · proposed ${r.status}`;
+  if (r.id.startsWith('req_missing_') || r.status === 'Missing') return 'Missing · open decision';
   return r.status;
 }
 
@@ -307,6 +330,7 @@ export function Review({
   onReviewRequirement,
   onReviewCapability,
   onNext,
+  onNavigate,
 }: {
   p: ProjectState;
   onReviewRequirement: (
@@ -321,16 +345,37 @@ export function Review({
     options?: { selectedSpanIndex?: number }
   ) => void;
   onNext: () => void;
+  onNavigate?: (view: WorkspaceView) => void;
 }) {
   const [pick, setPick] = useState<EvidenceSpan | null>(null);
   const [sourceId, setSourceId] = useState('original');
-  const [filter, setFilter] = useState('All');
+  const [filter, setFilter] = useState<'All' | 'Pending' | 'Confirmed' | 'Unclear' | 'Missing'>('All');
   const [capSpanChoices, setCapSpanChoices] = useState<Record<string, number>>({});
   const [reqSpanChoices, setReqSpanChoices] = useState<Record<string, number>>({});
+  const [pendingFocusId, setPendingFocusId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const sourceRef = useRef<HTMLDivElement>(null);
 
   const source = sourceFor(p, sourceId) ?? '';
   const current = pick && pick.sourceId === sourceId && validSpan(p, pick) ? pick : null;
+  const readiness = getWorkflowReadinessSummary(p);
+  const nextPending = findNextPendingReviewTarget(p);
+  const groups = groupReviewItems(p, filter);
+
+  useEffect(() => {
+    if (!pendingFocusId) return;
+    const targetId = pendingFocusId;
+    const raf = requestAnimationFrame(() => {
+      const el = document.getElementById(targetId);
+      if (el) {
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: 'center', inline: 'nearest' });
+        setHighlightedId(targetId);
+      }
+      setPendingFocusId(null);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [pendingFocusId, filter]);
 
   function select(s: EvidenceSpan) {
     setSourceId(s.sourceId);
@@ -344,16 +389,28 @@ export function Review({
     });
   }
 
-  const rows = p.requirements.filter((r) => filter === 'All' || r.status === filter);
-  const pendingReqs = p.requirements.filter((r) => r.reviewState === 'ai_candidate').length;
-  const pendingCaps = p.capabilities.filter((c) => c.reviewState === 'ai_candidate').length;
+  function jumpToNextPending() {
+    if (!nextPending) return;
+    if (filter !== 'All' && filter !== 'Pending') {
+      setFilter('Pending');
+    }
+    setPendingFocusId(nextPending.elementId);
+  }
+
+  const filterCounts: Record<'All' | 'Pending' | 'Confirmed' | 'Unclear' | 'Missing', number> = {
+    All: p.capabilities.length + p.requirements.length,
+    Pending: readiness.totalPendingReviews,
+    Confirmed: p.requirements.filter((r) => r.status === 'Confirmed').length,
+    Unclear: p.requirements.filter((r) => r.status === 'Unclear').length,
+    Missing: p.requirements.filter((r) => r.status === 'Missing').length,
+  };
 
   return (
     <>
       <Heading
         eyebrow="02 / EVIDENCE REVIEW"
         title="AI proposes. You verify."
-        subtitle="Compare each capability and requirement with the exact client source. A matching quote alone does not prove semantic approval."
+        subtitle="Inspect capabilities and requirements grouped by module alongside the exact client source. Matching quotes still require human verification."
       />
       {!ENGINE_RELEASE_VERIFIED && (
         <Notice kind="warning">
@@ -390,246 +447,336 @@ export function Review({
             )}
           </div>
           <p className="small muted">
-            Select an evidence quote to highlight its exact span. The original request is immutable.
+            Click any quoted span on the right to highlight its exact position here. Original client wording is read-only.
           </p>
 
-          <h3>Capability candidates ({pendingCaps} pending review)</h3>
-          {p.capabilities.map((c, i) => {
-            const capKey = `${c.id}:${c.actor}`;
-            const capName = REGISTRY.capabilities.find((x) => x.id === c.id)?.name ?? c.id;
-            const chosenIdx = capSpanChoices[capKey] ?? c.selectedSpanIndex;
-            const blockedByEvidence =
-              c.evidenceStatus === 'invalid_evidence' ||
-              c.evidenceStatus === 'absent_evidence' ||
-              c.reviewState === 'unverified_quote';
-            const needsDisambiguation = Boolean(c.hasAmbiguousEvidence && c.candidateSpans?.length);
-            const canApproveCap = !blockedByEvidence && (!needsDisambiguation || chosenIdx !== undefined);
-
-            return (
-              <div className="mini-card" key={`${capKey}-${i}`}>
-                <div className="item-heading">
-                  <strong>{capName}</strong>
-                  <span
-                    className={`tag ${
-                      c.reviewState === 'ai_candidate' || c.confidence === 'uncertain' || c.hasAmbiguousEvidence
-                        ? 'pending'
-                        : c.reviewState === 'rejected' || c.reviewState === 'unverified_quote'
-                          ? 'neutral'
-                          : 'confirmed'
-                    }`}
-                  >
-                    {c.reviewState === 'ai_candidate' ? 'Pending review' : pretty(c.reviewState)}
-                  </span>
-                </div>
-                <p className="small">
-                  Actor: {pretty(c.actor)} · State: {pretty(c.applicability)}
-                  {c.proposedApplicability ? ` (proposed ${pretty(c.proposedApplicability)})` : ''}
-                  {c.accessPolicy ? ` · Access policy: ${pretty(c.accessPolicy)}` : ''}
-                  {c.confidence === 'uncertain' ? ' · Uncertain confidence' : ''}
-                </p>
-                {c.confidence === 'uncertain' && (
-                  <p className="warning-text">
-                    Uncertain capability candidate — stays conditional until human-approved.
-                  </p>
-                )}
-                {c.constraint && <p>{c.constraint}</p>}
-                <Evidence
-                  p={p}
-                  spans={c.spans}
-                  hasAmbiguousEvidence={c.hasAmbiguousEvidence}
-                  evidenceStatus={c.evidenceStatus}
-                  unverifiedQuote={c.unverifiedQuote}
-                  onPick={select}
-                />
-                {needsDisambiguation && c.candidateSpans && (
-                  <RepeatedSpanPicker
-                    idPrefix={`cap-${capKey}`}
-                    p={p}
-                    spans={c.candidateSpans}
-                    selectedIndex={chosenIdx}
-                    onSelect={(idx, span) => {
-                      setCapSpanChoices((old) => ({ ...old, [capKey]: idx }));
-                      select(span);
-                    }}
-                  />
-                )}
-                <div className="toolbar">
-                  <button
-                    type="button"
-                    className={`button ${c.reviewState === 'human_verified' ? 'selected' : ''}`}
-                    aria-pressed={c.reviewState === 'human_verified'}
-                    disabled={!canApproveCap}
-                    onClick={() =>
-                      onReviewCapability(
-                        c.id,
-                        c.actor,
-                        'human_verified',
-                        chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : undefined
-                      )
-                    }
-                  >
-                    Approve capability
-                  </button>
-                  <button
-                    type="button"
-                    className={`button ${c.reviewState === 'rejected' ? 'selected' : ''}`}
-                    aria-pressed={c.reviewState === 'rejected'}
-                    onClick={() => onReviewCapability(c.id, c.actor, 'rejected')}
-                  >
-                    Reject capability
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          {!p.capabilities.length && <p className="muted">No capabilities mapped.</p>}
+          <div className="review-side-summary">
+            <h3>Review status</h3>
+            <p className="small">
+              Pending capabilities: <strong>{readiness.pendingCapabilities}</strong> · Pending requirements:{' '}
+              <strong>{readiness.pendingReviewableRequirements}</strong>
+            </p>
+            <p className="small muted">
+              Open Missing decisions ({readiness.openMissingDecisionsCount}) do not need approval here—answer them in Questions &amp; Replies.
+            </p>
+            {nextPending ? (
+              <button type="button" className="button selected" onClick={jumpToNextPending}>
+                Next pending review →
+              </button>
+            ) : (
+              <p className="small">
+                All capability and requirement candidates have been reviewed.
+              </p>
+            )}
+          </div>
         </Panel>
 
         <div className="stack">
-          <Panel title="Requirement audit">
-            <div className="toolbar filter-bar" role="group" aria-label="Filter by proposed status">
-              {['All', 'Confirmed', 'Unclear', 'Missing'].map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  className={`button ${filter === s ? 'selected' : ''}`}
-                  aria-pressed={filter === s}
-                  onClick={() => setFilter(s)}
-                >
-                  {s} ({s === 'All' ? p.requirements.length : p.requirements.filter((r) => r.status === s).length})
+          <Panel title="Grouped audit">
+            <div className="toolbar item-heading">
+              <div className="toolbar filter-bar" role="group" aria-label="Filter grouped review items">
+                {(['All', 'Pending', 'Confirmed', 'Unclear', 'Missing'] as const).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className={`button ${filter === s ? 'selected' : ''}`}
+                    aria-pressed={filter === s}
+                    onClick={() => setFilter(s)}
+                  >
+                    {s} ({filterCounts[s]})
+                  </button>
+                ))}
+              </div>
+              {nextPending && (
+                <button type="button" className="button" onClick={jumpToNextPending}>
+                  Next pending ({readiness.totalPendingReviews}) ↓
                 </button>
-              ))}
+              )}
             </div>
-            <p className="small muted">
-              Pending requirement reviews: {pendingReqs}. Approve or reject items individually after inspecting their quote and meaning.
+            <p className="small muted" role="status" aria-live="polite">
+              Pending human verification: {readiness.totalPendingReviews} ({readiness.pendingCapabilities} capability,{' '}
+              {readiness.pendingReviewableRequirements} requirement). Open decisions awaiting client answers:{' '}
+              {readiness.openMissingDecisionsCount}.
             </p>
-            {rows.map((r) => {
-              const hasValidEvidence = r.spans.length > 0 && r.spans.every((s) => validSpan(p, s));
-              const needsDisambiguation = Boolean(r.hasAmbiguousEvidence && r.candidateSpans?.length);
-              const chosenIdx = reqSpanChoices[r.id] ?? r.selectedSpanIndex;
-              const linkedCapRejected =
-                Boolean(r.capabilityId && r.polarity === 'positive') &&
-                p.capabilities.some(
-                  (c) =>
-                    c.id === r.capabilityId &&
-                    (c.actor === r.actor || c.actor === 'general' || r.owner === 'shared') &&
-                    c.reviewState === 'rejected'
-                );
 
-              const canVerify =
-                hasValidEvidence &&
-                r.reviewState !== 'unverified_quote' &&
-                r.evidenceStatus !== 'invalid_evidence' &&
-                r.evidenceStatus !== 'absent_evidence' &&
-                !linkedCapRejected &&
-                (!needsDisambiguation || chosenIdx !== undefined);
-
-              const reviewable =
-                !r.supersededBy && (r.id.startsWith('req_exp_') || r.id.startsWith('req_vague_'));
-
+            {groups.map((group) => {
+              const groupPending = group.pendingCapabilityCount + group.pendingRequirementCount;
               return (
-                <article className="requirement" key={r.id}>
-                  <div className="item-heading">
-                    <h3>{pretty(r.field)}</h3>
-                    <span className={`tag ${statusClass(r)}`}>{statusFor(r)}</span>
-                  </div>
-                  <p className="value">{r.value}</p>
-                  <p className="small">
-                    {pretty(r.owner)} owner · {pretty(r.actor)} actor ·{' '}
-                    {r.polarity === 'negative_constraint' ? 'Exclusion / constraint' : 'Positive item'} ·{' '}
-                    {pretty(r.applicability)}
-                  </p>
-                  {r.decisionId && (
-                    <p className="small">
-                      Decision binding: <code>{r.decisionId}</code>
-                      {r.selectedOptions?.length ? ` → ${r.selectedOptions.join(', ')}` : ''}
-                    </p>
-                  )}
-                  <p className="small muted">{evidenceInterpretationLabel(p, r)}</p>
-                  <p className="muted">{r.reason}</p>
-                  <Evidence
-                    p={p}
-                    spans={r.spans}
-                    hasAmbiguousEvidence={r.hasAmbiguousEvidence}
-                    evidenceStatus={r.evidenceStatus}
-                    unverifiedQuote={r.unverifiedQuote}
-                    onPick={select}
-                  />
-                  {needsDisambiguation && r.candidateSpans && reviewable && (
-                    <RepeatedSpanPicker
-                      idPrefix={`req-${r.id}`}
-                      p={p}
-                      spans={r.candidateSpans}
-                      selectedIndex={chosenIdx}
-                      onSelect={(idx, span) => {
-                        setReqSpanChoices((old) => ({ ...old, [r.id]: idx }));
-                        select(span);
-                      }}
-                    />
-                  )}
-                  {linkedCapRejected && reviewable && (
-                    <p className="warning-text">
-                      Linked capability is rejected; approve the capability first to verify this requirement.
-                    </p>
-                  )}
-                  {r.id.startsWith('req_confirm_cap_') && (
-                    <p className="small muted">
-                      Approve or reject the matching capability candidate in the Capabilities list.
-                    </p>
-                  )}
-                  {r.id.startsWith('req_excl_') && (
-                    <p className="small muted">
-                      Derived from the verified actor exclusion; reject the capability candidate to restore clarification.
-                    </p>
-                  )}
-                  {reviewable && (
-                    <div className="toolbar">
-                      <button
-                        type="button"
-                        className={`button ${
-                          r.reviewState === 'human_verified' && r.status === 'Confirmed' ? 'selected' : ''
-                        }`}
-                        aria-pressed={r.reviewState === 'human_verified' && r.status === 'Confirmed'}
-                        disabled={!canVerify}
-                        onClick={() =>
-                          onReviewRequirement(r.id, 'human_verified', {
-                            status: 'Confirmed',
-                            ...(chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : {}),
-                          })
-                        }
-                      >
-                        Verify meaning
-                      </button>
-                      <button
-                        type="button"
-                        className={`button ${
-                          r.reviewState === 'human_verified' && r.status === 'Unclear' ? 'selected' : ''
-                        }`}
-                        aria-pressed={r.reviewState === 'human_verified' && r.status === 'Unclear'}
-                        disabled={!canVerify}
-                        onClick={() =>
-                          onReviewRequirement(r.id, 'human_verified', {
-                            status: 'Unclear',
-                            ...(chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : {}),
-                          })
-                        }
-                      >
-                        Mark unclear
-                      </button>
-                      <button
-                        type="button"
-                        className={`button ${r.reviewState === 'rejected' ? 'selected' : ''}`}
-                        aria-pressed={r.reviewState === 'rejected'}
-                        onClick={() => onReviewRequirement(r.id, 'rejected')}
-                      >
-                        Reject
-                      </button>
+                <section
+                  className="group-card"
+                  key={group.id}
+                  aria-labelledby={`review-group-${group.id}`}
+                >
+                  <header className="group-header">
+                    <div>
+                      <h3 id={`review-group-${group.id}`}>{group.title}</h3>
+                      <p className="small muted">{group.description}</p>
                     </div>
-                  )}
-                </article>
+                    <div className="toolbar">
+                      {groupPending > 0 && (
+                        <span className="tag pending">{groupPending} pending review</span>
+                      )}
+                      {groupPending === 0 && (group.capabilities.length > 0 || group.requirements.length > 0) && (
+                        <span className="tag confirmed">Candidates reviewed</span>
+                      )}
+                      {group.openDecisionCount > 0 && (
+                        <span className="tag missing">{group.openDecisionCount} open decision</span>
+                      )}
+                    </div>
+                  </header>
+
+                  {group.capabilities.map((c, i) => {
+                    const capKey = `${c.id}:${c.actor}`;
+                    const capDomId = reviewCapabilityDomId(c.id, c.actor);
+                    const capName = REGISTRY.capabilities.find((x) => x.id === c.id)?.name ?? c.id;
+                    const chosenIdx = capSpanChoices[capKey] ?? c.selectedSpanIndex;
+                    const blockedByEvidence =
+                      c.evidenceStatus === 'invalid_evidence' ||
+                      c.evidenceStatus === 'absent_evidence' ||
+                      c.reviewState === 'unverified_quote';
+                    const needsDisambiguation = Boolean(c.hasAmbiguousEvidence && c.candidateSpans?.length);
+                    const canApproveCap = !blockedByEvidence && (!needsDisambiguation || chosenIdx !== undefined);
+
+                    return (
+                      <div
+                        id={capDomId}
+                        tabIndex={-1}
+                        className={`mini-card capability-card ${highlightedId === capDomId ? 'guided-focus' : ''}`}
+                        key={`${capKey}-${i}`}
+                      >
+                        <div className="item-heading">
+                          <strong>Capability: {capName}</strong>
+                          <span
+                            className={`tag ${
+                              c.reviewState === 'ai_candidate' || c.confidence === 'uncertain' || c.hasAmbiguousEvidence
+                                ? 'pending'
+                                : c.reviewState === 'rejected' || c.reviewState === 'unverified_quote'
+                                  ? 'neutral'
+                                  : 'confirmed'
+                            }`}
+                          >
+                            {c.reviewState === 'ai_candidate' ? 'Pending review' : pretty(c.reviewState)}
+                          </span>
+                        </div>
+                        <p className="small">
+                          Actor: {pretty(c.actor)} · State: {pretty(c.applicability)}
+                          {c.proposedApplicability ? ` (proposed ${pretty(c.proposedApplicability)})` : ''}
+                          {c.accessPolicy ? ` · Access policy: ${pretty(c.accessPolicy)}` : ''}
+                          {c.confidence === 'uncertain' ? ' · Uncertain confidence' : ''}
+                        </p>
+                        {c.confidence === 'uncertain' && (
+                          <p className="warning-text">
+                            Uncertain capability candidate — stays conditional until human-approved.
+                          </p>
+                        )}
+                        {c.constraint && <p>{c.constraint}</p>}
+                        <Evidence
+                          p={p}
+                          spans={c.spans}
+                          evidenceStatus={c.evidenceStatus}
+                          unverifiedQuote={c.unverifiedQuote}
+                          onPick={select}
+                        />
+                        {needsDisambiguation && c.candidateSpans && (
+                          <RepeatedSpanPicker
+                            idPrefix={`cap-${capKey}`}
+                            p={p}
+                            spans={c.candidateSpans}
+                            selectedIndex={chosenIdx}
+                            onSelect={(idx, span) => {
+                              setCapSpanChoices((old) => ({ ...old, [capKey]: idx }));
+                              select(span);
+                            }}
+                          />
+                        )}
+                        <div className="toolbar">
+                          <button
+                            type="button"
+                            className={`button ${c.reviewState === 'human_verified' ? 'selected' : ''}`}
+                            aria-pressed={c.reviewState === 'human_verified'}
+                            aria-label={`Approve capability ${capName} (${pretty(c.actor)})`}
+                            disabled={!canApproveCap}
+                            onClick={() =>
+                              onReviewCapability(
+                                c.id,
+                                c.actor,
+                                'human_verified',
+                                chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : undefined
+                              )
+                            }
+                          >
+                            Approve capability
+                          </button>
+                          <button
+                            type="button"
+                            className={`button ${c.reviewState === 'rejected' ? 'selected' : ''}`}
+                            aria-pressed={c.reviewState === 'rejected'}
+                            aria-label={`Reject capability ${capName} (${pretty(c.actor)})`}
+                            onClick={() => onReviewCapability(c.id, c.actor, 'rejected')}
+                          >
+                            Reject capability
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {group.requirements.map((r) => {
+                    const reqDomId = reviewRequirementDomId(r.id);
+                    const reqLabel = pretty(r.field);
+                    const hasValidEvidence = r.spans.length > 0 && r.spans.every((s) => validSpan(p, s));
+                    const needsDisambiguation = Boolean(r.hasAmbiguousEvidence && r.candidateSpans?.length);
+                    const chosenIdx = reqSpanChoices[r.id] ?? r.selectedSpanIndex;
+                    const linkedCapRejected =
+                      Boolean(r.capabilityId && r.polarity === 'positive') &&
+                      p.capabilities.some(
+                        (c) =>
+                          c.id === r.capabilityId &&
+                          (c.actor === r.actor || c.actor === 'general' || r.owner === 'shared') &&
+                          c.reviewState === 'rejected'
+                      );
+
+                    const canVerify =
+                      hasValidEvidence &&
+                      r.reviewState !== 'unverified_quote' &&
+                      r.evidenceStatus !== 'invalid_evidence' &&
+                      r.evidenceStatus !== 'absent_evidence' &&
+                      !linkedCapRejected &&
+                      (!needsDisambiguation || chosenIdx !== undefined);
+
+                    const reviewable = isActionableReviewRequirement(r);
+
+                    return (
+                      <article
+                        id={reqDomId}
+                        tabIndex={-1}
+                        className={`requirement ${highlightedId === reqDomId ? 'guided-focus' : ''}`}
+                        key={r.id}
+                      >
+                        <div className="item-heading">
+                          <h4>{reqLabel}</h4>
+                          <span className={`tag ${statusClass(r)}`}>{statusFor(r)}</span>
+                        </div>
+                        <p className="value">{r.value}</p>
+                        <p className="small">
+                          {pretty(r.owner)} owner · {pretty(r.actor)} actor ·{' '}
+                          {r.polarity === 'negative_constraint' ? 'Exclusion / constraint' : 'Positive item'} ·{' '}
+                          {pretty(r.applicability)}
+                        </p>
+                        {r.decisionId && (
+                          <p className="small">
+                            Decision binding: <code>{r.decisionId}</code>
+                            {r.selectedOptions?.length ? ` → ${r.selectedOptions.join(', ')}` : ''}
+                          </p>
+                        )}
+                        <p className="small muted">{evidenceInterpretationLabel(p, r)}</p>
+                        <p className="muted">{r.reason}</p>
+                        <Evidence
+                          p={p}
+                          spans={r.spans}
+                          evidenceStatus={r.evidenceStatus}
+                          unverifiedQuote={r.unverifiedQuote}
+                          onPick={select}
+                        />
+                        {needsDisambiguation && r.candidateSpans && reviewable && (
+                          <RepeatedSpanPicker
+                            idPrefix={`req-${r.id}`}
+                            p={p}
+                            spans={r.candidateSpans}
+                            selectedIndex={chosenIdx}
+                            onSelect={(idx, span) => {
+                              setReqSpanChoices((old) => ({ ...old, [r.id]: idx }));
+                              select(span);
+                            }}
+                          />
+                        )}
+                        {linkedCapRejected && reviewable && (
+                          <p className="warning-text">
+                            Linked capability is rejected; approve the capability first to verify this requirement.
+                          </p>
+                        )}
+                        {r.id.startsWith('req_confirm_cap_') && (
+                          <p className="small muted">
+                            Approve or reject the matching capability candidate above.
+                          </p>
+                        )}
+                        {r.id.startsWith('req_missing_') && onNavigate && (
+                          <p className="small">
+                            Unanswered project decision.{' '}
+                            <button
+                              type="button"
+                              className="link-button"
+                              onClick={() => onNavigate('questions')}
+                            >
+                              Answer in Questions &amp; Replies
+                            </button>
+                          </p>
+                        )}
+                        {r.id.startsWith('req_excl_') && (
+                          <p className="small muted">
+                            Derived from the verified actor exclusion; reject the capability candidate to restore clarification.
+                          </p>
+                        )}
+                        {reviewable && (
+                          <div className="toolbar">
+                            <button
+                              type="button"
+                              className={`button ${
+                                r.reviewState === 'human_verified' && r.status === 'Confirmed' ? 'selected' : ''
+                              }`}
+                              aria-pressed={r.reviewState === 'human_verified' && r.status === 'Confirmed'}
+                              aria-label={`Verify meaning for ${reqLabel}`}
+                              disabled={!canVerify}
+                              onClick={() =>
+                                onReviewRequirement(r.id, 'human_verified', {
+                                  status: 'Confirmed',
+                                  ...(chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : {}),
+                                })
+                              }
+                            >
+                              Verify meaning
+                            </button>
+                            <button
+                              type="button"
+                              className={`button ${
+                                r.reviewState === 'human_verified' && r.status === 'Unclear' ? 'selected' : ''
+                              }`}
+                              aria-pressed={r.reviewState === 'human_verified' && r.status === 'Unclear'}
+                              aria-label={`Mark unclear for ${reqLabel}`}
+                              disabled={!canVerify}
+                              onClick={() =>
+                                onReviewRequirement(r.id, 'human_verified', {
+                                  status: 'Unclear',
+                                  ...(chosenIdx !== undefined ? { selectedSpanIndex: chosenIdx } : {}),
+                                })
+                              }
+                            >
+                              Mark unclear
+                            </button>
+                            <button
+                              type="button"
+                              className={`button ${r.reviewState === 'rejected' ? 'selected' : ''}`}
+                              aria-pressed={r.reviewState === 'rejected'}
+                              aria-label={`Reject ${reqLabel}`}
+                              onClick={() => onReviewRequirement(r.id, 'rejected')}
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </section>
               );
             })}
-            {!rows.length && <p className="muted">No items in this category.</p>}
+            {!groups.length && (
+              <p className="muted">
+                {filter === 'Pending'
+                  ? 'No items remain pending human review.'
+                  : 'No items in this category.'}
+              </p>
+            )}
           </Panel>
 
           <Panel title="Unmapped · review only">
@@ -644,9 +791,32 @@ export function Review({
             {!p.unmappedCandidates.length && <p className="muted">No unmapped candidates.</p>}
           </Panel>
 
-          <button type="button" className="primary" onClick={onNext}>
-            Explore ScopeLens →
-          </button>
+          <div className="stack actions">
+            {onNavigate ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={() =>
+                  onNavigate(
+                    readiness.openQuestionsCount > 0 || readiness.unresolvedConflicts > 0
+                      ? 'questions'
+                      : 'brief'
+                  )
+                }
+              >
+                {readiness.openQuestionsCount > 0 || readiness.unresolvedConflicts > 0
+                  ? `Continue to prioritized questions (${readiness.openQuestionsCount}) →`
+                  : 'Continue to Brief & Checklist →'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={onNavigate ? 'button' : 'primary'}
+              onClick={onNext}
+            >
+              Explore ScopeLens →
+            </button>
+          </div>
         </div>
       </div>
     </>
@@ -887,11 +1057,19 @@ export function Questions({
   onReply,
   onResolve,
   onNext,
+  onNavigate,
+  lastReplyDiff,
+  onDismissReplyDiff,
+  scopeOverrideCount = 0,
 }: {
   p: ProjectState;
   onReply: (r: RecordedReply) => boolean;
   onResolve: (id: string, action: 'keep_original' | 'supersede_with_reply') => void;
   onNext: () => void;
+  onNavigate?: (view: WorkspaceView) => void;
+  lastReplyDiff?: ClientReplyDiffSummary | null;
+  onDismissReplyDiff?: () => void;
+  scopeOverrideCount?: number;
 }) {
   const [text, setText] = useState('');
   const [questionId, setQuestionId] = useState('');
@@ -900,7 +1078,9 @@ export function Questions({
   const [sourceNote, setSourceNote] = useState('');
   const [reviewed, setReviewed] = useState(false);
   const [tone, setTone] = useState<'chat' | 'email'>('chat');
+  const submittingRef = useRef(false);
 
+  const readiness = getWorkflowReadinessSummary(p);
   const question = p.questions.find((q) => q.id === questionId);
   useEffect(() => {
     if (questionId && !question) {
@@ -910,6 +1090,13 @@ export function Questions({
       setReviewed(false);
     }
   }, [questionId, question]);
+
+  useEffect(() => {
+    submittingRef.current = false;
+    return () => {
+      submittingRef.current = false;
+    };
+  }, [p]);
 
   const node = question?.decisionId ? getDecisionNode(question.decisionId) : undefined;
   const includesOther = selected.includes('other');
@@ -939,6 +1126,7 @@ export function Questions({
     (!node?.options?.length || selected.length > 0);
 
   function changeQuestion(id: string) {
+    submittingRef.current = false;
     setQuestionId(id);
     setSelected([]);
     setAcceptedAsSufficient(false);
@@ -946,7 +1134,8 @@ export function Questions({
   }
 
   function submit() {
-    if (!canRecord) return;
+    if (!canRecord || submittingRef.current) return;
+    submittingRef.current = true;
     const replyPayload: RecordedReply = {
       id: crypto.randomUUID(),
       text,
@@ -959,10 +1148,16 @@ export function Questions({
         : {}),
     };
 
-    if (onReply(replyPayload)) {
-      setText('');
-      setSourceNote('');
-      changeQuestion('');
+    try {
+      if (onReply(replyPayload)) {
+        setText('');
+        setSourceNote('');
+        changeQuestion('');
+      }
+    } finally {
+      queueMicrotask(() => {
+        submittingRef.current = false;
+      });
     }
   }
 
@@ -971,14 +1166,145 @@ export function Questions({
       <Heading
         eyebrow="04 / QUESTIONS & REPLIES"
         title="Ask what matters."
-        subtitle="Use the engine-ranked questions. Record real client replies, not assumptions or simulations."
+        subtitle="Use the engine-ranked questions. Record real client replies, inspect exact before/after changes, and resolve conflicts."
       />
+      {scopeOverrideCount > 0 && (
+        <Notice>
+          <strong>ScopeLens isolation active:</strong> You have {scopeOverrideCount} hypothetical ScopeLens override
+          {scopeOverrideCount === 1 ? '' : 's'}. Real client replies recorded here come strictly from client evidence and do not copy hypothetical simulations.
+        </Notice>
+      )}
+      {lastReplyDiff && (
+        <Panel title="Last recorded reply — before & after changes" className="reply-diff-box">
+          <div className="item-heading">
+            <span className="small muted">
+              Source: <strong>{lastReplyDiff.sourceNote}</strong> ·{' '}
+              {new Date(lastReplyDiff.timestamp).toLocaleString()}
+            </span>
+            {onDismissReplyDiff && (
+              <button type="button" className="link-button" onClick={onDismissReplyDiff}>
+                Dismiss summary
+              </button>
+            )}
+          </div>
+          <p className="source-text">{lastReplyDiff.rawText}</p>
+          <div className="toolbar small">
+            <span className="tag confirmed">
+              Critical blockers: {lastReplyDiff.blockerBefore} → {lastReplyDiff.blockerAfter} (
+              {lastReplyDiff.blockerDelta > 0
+                ? `+${lastReplyDiff.blockerDelta}`
+                : lastReplyDiff.blockerDelta}
+              )
+            </span>
+            <span className="tag pending">
+              Open questions: {lastReplyDiff.openQuestionsBefore} → {lastReplyDiff.openQuestionsAfter}
+            </span>
+            {lastReplyDiff.remainingConflictCount > 0 && (
+              <span className="tag missing">
+                {lastReplyDiff.remainingConflictCount} unresolved conflict
+                {lastReplyDiff.remainingConflictCount === 1 ? '' : 's'} require resolution
+              </span>
+            )}
+          </div>
+          <div className="diff-columns">
+            <div>
+              <strong>Genuinely resolved decisions ({lastReplyDiff.resolvedDecisions.length})</strong>
+              <List
+                values={lastReplyDiff.resolvedDecisions.map(
+                  (d) =>
+                    `${d.question.text}${d.resolvedValue ? ` → ${d.resolvedValue}` : ''}`
+                )}
+                empty="No decisions became confirmed from this reply."
+              />
+            </div>
+            <div>
+              <strong>Newly applicable questions ({lastReplyDiff.newlyApplicableQuestions.length})</strong>
+              <List
+                values={lastReplyDiff.newlyApplicableQuestions.map(
+                  (q) => `[${q.priority}] ${q.text}`
+                )}
+                empty="No new follow-up questions added."
+              />
+            </div>
+            <div>
+              <strong>Questions no longer applicable ({lastReplyDiff.noLongerApplicableQuestions.length})</strong>
+              <List
+                values={lastReplyDiff.noLongerApplicableQuestions.map((q) => q.text)}
+                empty="No questions suppressed or removed without confirmation."
+              />
+            </div>
+            <div>
+              <strong>New conflicts raised ({lastReplyDiff.newConflicts.length})</strong>
+              <List
+                values={lastReplyDiff.newConflicts.map((c) => c.description)}
+                empty="No conflicts raised by this reply."
+              />
+            </div>
+          </div>
+          {lastReplyDiff.deprioritizedOpenQuestions.length > 0 && (
+            <p className="small muted">
+              Still open (shifted below the top-{lastReplyDiff.openQuestionsAfter} visible list):{' '}
+              {lastReplyDiff.deprioritizedOpenQuestions.map((q) => q.text).join('; ')}
+            </p>
+          )}
+          {lastReplyDiff.remainingConflictCount > 0 && lastReplyDiff.resolvedDecisions.length > 0 && (
+            <p className="warning-text">
+              Resolving a question does not finalize sign-off while an unresolved conflict remains below.
+            </p>
+          )}
+        </Panel>
+      )}
       <div className="split">
         <div className="stack">
-          <Panel title="Known blockers">
+          <Panel title="Known blockers & causes">
             <div className="big-number">{p.blockers.blockerCount}</div>
             <strong>{p.blockers.statusLabel}</strong>
             <List values={p.blockers.blockers} />
+            <div className="readiness-mini">
+              <p className="small">
+                <strong>What remains across your workflow:</strong>
+              </p>
+              <ul className="clean-list small">
+                <li>
+                  Pending human verification in Review Audit:{' '}
+                  <strong>{readiness.totalPendingReviews}</strong>
+                  {readiness.totalPendingReviews > 0 && onNavigate && (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        className="link-button"
+                        onClick={() => onNavigate('review')}
+                      >
+                        Go to Review Audit
+                      </button>
+                    </>
+                  )}
+                </li>
+                <li>
+                  Unresolved conflicts: <strong>{readiness.unresolvedConflicts}</strong>
+                </li>
+                <li>
+                  Unanswered critical blockers: <strong>{readiness.blockerCount}</strong> (open questions total:{' '}
+                  {readiness.openQuestionsCount})
+                </li>
+                <li>
+                  Unverified manual brief edits: <strong>{readiness.unverifiedManualEditsCount}</strong>
+                  {readiness.unverifiedManualEditsCount > 0 && onNavigate && (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        className="link-button"
+                        onClick={() => onNavigate('brief')}
+                      >
+                        Inspect in Brief
+                      </button>
+                    </>
+                  )}
+                </li>
+              </ul>
+            </div>
           </Panel>
           <Panel title="Ranked clarification questions">
             <div className="toolbar">
@@ -1009,6 +1335,7 @@ export function Questions({
                   <button
                     type="button"
                     className="button"
+                    aria-label={`Record answer for question ${i + 1}: ${q.text}`}
                     onClick={() => {
                       changeQuestion(q.id);
                       requestAnimationFrame(() => document.getElementById('reply-text')?.focus());
@@ -1021,7 +1348,7 @@ export function Questions({
               </article>
             ))}
             {!p.questions.length && (
-              <p>No open questions reported by the deterministic engine. Human review remains required.</p>
+              <p>No open questions reported by the deterministic engine. Human review and client sign-off remain required.</p>
             )}
           </Panel>
         </div>
@@ -1303,6 +1630,7 @@ export function Brief({
   p,
   onEdit,
   mode,
+  onNavigate,
 }: {
   p: ProjectState;
   onEdit: (
@@ -1311,9 +1639,11 @@ export function Brief({
     editKind?: 'wording_edit' | 'unverified_fact'
   ) => boolean;
   mode: string;
+  onNavigate?: (view: WorkspaceView) => void;
 }) {
   const lists = getSeparatedBriefLists(p.requirements);
   const verifiedBase = buildVerifiedBaseBrief(p.requirements);
+  const readiness = getWorkflowReadinessSummary(p);
   const [format, setFormat] = useState<'plain' | 'markdown'>('markdown');
   const pendingReqCount = p.requirements.filter(
     (r) =>
@@ -1339,15 +1669,73 @@ export function Brief({
       />
       <Notice kind="warning">
         <strong>
-          {canExport ? 'Reviewed draft — client sign-off still required.' : 'Brief preview — export gated pending integrated release.'}
+          {canExport ? 'Reviewed draft — client confirmation still required (not legal sign-off).' : 'Brief preview — export gated pending required reviews.'}
         </strong>{' '}
         {!ENGINE_RELEASE_VERIFIED
           ? 'ENGINE_RELEASE_VERIFIED remains false until integrated browser/live QA and coordinated team release acceptance pass.'
           : !canExport
             ? 'Complete all pending AI capability/requirement reviews and resolve conflicts before exporting.'
-            : ''}{' '}
+            : readiness.openQuestionsCount > 0 || readiness.toBeConfirmedFields.length > 0
+              ? 'Unresolved questions and "To be confirmed" fields remain clearly marked in the exported draft.'
+              : ''}{' '}
         {mode === 'fixture' ? 'This session uses an offline fixture.' : ''}
       </Notice>
+
+      <Panel title="Brief readiness & remaining work" className="readiness-panel">
+        <div className="readiness-grid">
+          <div className="mini-card">
+            <strong>Export gates</strong>
+            <p className="small">
+              Pending capability reviews: <strong>{pendingCapCount}</strong> · Pending AI requirements:{' '}
+              <strong>{pendingReqCount}</strong> · Unresolved conflicts:{' '}
+              <strong>{unresolvedConflictCount}</strong>
+            </p>
+            {(pendingCapCount > 0 || pendingReqCount > 0) && onNavigate && (
+              <button type="button" className="button" onClick={() => onNavigate('review')}>
+                Finish pending reviews in Review Audit
+              </button>
+            )}
+            {unresolvedConflictCount > 0 && onNavigate && (
+              <button type="button" className="button" onClick={() => onNavigate('questions')}>
+                Resolve conflicts in Questions
+              </button>
+            )}
+            {canExport && (
+              <p className="small muted">All export-blocking reviews and conflicts are cleared.</p>
+            )}
+          </div>
+          <div className="mini-card">
+            <strong>Open client clarifications</strong>
+            <p className="small">
+              Critical blockers: <strong>{readiness.blockerCount}</strong> · Open questions:{' '}
+              <strong>{readiness.openQuestionsCount}</strong> · Unresolved &ldquo;To be confirmed&rdquo; fields:{' '}
+              <strong>{readiness.toBeConfirmedFields.length}</strong>
+            </p>
+            {readiness.toBeConfirmedFields.length > 0 && (
+              <p className="small muted">
+                To be confirmed: {readiness.toBeConfirmedFields.map((f) => f.label).join(', ')}
+              </p>
+            )}
+            {readiness.openQuestionsCount > 0 && onNavigate && (
+              <button type="button" className="button" onClick={() => onNavigate('questions')}>
+                Answer open questions ({readiness.openQuestionsCount})
+              </button>
+            )}
+          </div>
+          <div className="mini-card">
+            <strong>Confirmed deliverables &amp; edits</strong>
+            <p className="small">
+              Verified builder checklist items: <strong>{lists.deliverablesChecklist.length}</strong> · Unverified manual edits:{' '}
+              <strong>{manualEditCount}</strong>
+            </p>
+            <p className="small muted">
+              {manualEditCount > 0
+                ? 'Manual edits retain verified baselines and provenance warnings.'
+                : 'No unverified manual field edits.'}
+            </p>
+          </div>
+        </div>
+      </Panel>
       <div className="split">
         <Panel title="Draft fields">
           {fields.map(([name, label]) => (

@@ -47,6 +47,11 @@ import {
   GEMINI_TERMS_URL,
   PROVIDER_DISCLOSURE_PARAGRAPHS,
 } from './utils/privacy';
+import {
+  diffProjectStatesAfterReply,
+  getWorkflowReadinessSummary,
+  type ClientReplyDiffSummary,
+} from './utils/guidedWorkflow';
 
 type View = 'intake' | 'review' | 'scope' | 'questions' | 'brief' | 'manual';
 type Mode = 'fixture' | 'live' | 'manual';
@@ -71,8 +76,10 @@ export default function App() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [sessionId, setSessionId] = useState(0);
+  const [lastReplyDiff, setLastReplyDiff] = useState<ClientReplyDiffSummary | null>(null);
 
   const pending = useRef<AbortController | null>(null);
+  const submitGuard = useRef(false);
   const content = useRef<HTMLElement>(null);
 
   const preset = SAMPLE_REQUESTS.find((p) => p.requestText === request);
@@ -81,6 +88,8 @@ export default function App() {
   const byteLength = getMapRequestBodyBytes(request);
   const project = session?.project;
   const draftChanged = !!project && request !== project.originalRequest;
+  const readiness = project ? getWorkflowReadinessSummary(project) : null;
+  const scopeOverrideCount = Object.values(selections).filter((v) => v.length > 0).length;
 
   useEffect(() => () => {
     pending.current?.abort();
@@ -98,6 +107,7 @@ export default function App() {
   function cancelPending() {
     pending.current?.abort();
     pending.current = null;
+    submitGuard.current = false;
     setBusy(false);
   }
 
@@ -106,7 +116,7 @@ export default function App() {
     if (
       hasProgress &&
       !window.confirm(
-        'Reset this session? This removes local drafts, analysis, replies, simulations and consent. It does not delete any data already sent to an external provider.'
+        'Reset this session? BriefReady stores drafts and reviews in browser memory only—this removes local drafts, analysis, replies, simulations and consent, and does not delete data already sent to an external provider.'
       )
     ) {
       return;
@@ -116,6 +126,7 @@ export default function App() {
     setConsent(false);
     setSession(null);
     setSelections({});
+    setLastReplyDiff(null);
     setError('');
     setNotice('');
     setSessionId((n) => n + 1);
@@ -146,6 +157,7 @@ export default function App() {
     });
     setSession({ project: nextProject, mode });
     setSelections({});
+    setLastReplyDiff(null);
     setConsent(false);
     setNotice('');
     setError('');
@@ -154,16 +166,20 @@ export default function App() {
   }
 
   function offline() {
-    if (!preset || busy || !replaceAllowed()) return;
+    if (!preset || busy || submitGuard.current || !replaceAllowed()) return;
+    submitGuard.current = true;
     try {
       start(MOCK_MAPPINGS[preset.id], request, 'fixture');
     } catch {
       setError('The local engine could not evaluate this fixture. Your draft has been preserved.');
+    } finally {
+      submitGuard.current = false;
     }
   }
 
   function manual(items: ManualSelection[], manualItems: ManualExplicitItemInput[]) {
-    if (!valid || busy || !replaceAllowed()) return;
+    if (!valid || busy || submitGuard.current || !replaceAllowed()) return;
+    submitGuard.current = true;
     try {
       const mapping = createManualMapping(
         request,
@@ -180,14 +196,26 @@ export default function App() {
       start(mapping, request, 'manual');
     } catch {
       setError('The manual mapping could not be evaluated. Your draft has been preserved.');
+    } finally {
+      submitGuard.current = false;
     }
   }
 
   async function analyze() {
-    if (!valid || !consent || !PROVIDER_DISCLOSURE || pending.current || !replaceAllowed()) return;
+    if (
+      !valid ||
+      !consent ||
+      !PROVIDER_DISCLOSURE ||
+      pending.current ||
+      submitGuard.current ||
+      !replaceAllowed()
+    ) {
+      return;
+    }
     const source = request;
     const controller = new AbortController();
     pending.current = controller;
+    submitGuard.current = true;
     setBusy(true);
     setError('');
 
@@ -220,6 +248,7 @@ export default function App() {
       window.clearTimeout(timer);
       if (pending.current === controller) {
         pending.current = null;
+        submitGuard.current = false;
         setBusy(false);
       }
     }
@@ -319,11 +348,13 @@ export default function App() {
   function reply(r: RecordedReply) {
     if (!session) return false;
     try {
-      setSession((prev) =>
-        prev ? { ...prev, project: recordClientReply(prev.project, r) } : prev
-      );
+      const beforeProject = session.project;
+      const nextProject = recordClientReply(beforeProject, r);
+      const diff = diffProjectStatesAfterReply(beforeProject, nextProject, r);
+      setSession((prev) => (prev ? { ...prev, project: nextProject } : prev));
       setSelections({});
-      setNotice('Client reply recorded locally. Review the resulting requirements and conflicts.');
+      setLastReplyDiff(diff);
+      setNotice('Client reply recorded locally. Inspect the before/after summary and remaining blockers below.');
       setError('');
       return true;
     } catch {
@@ -390,7 +421,7 @@ export default function App() {
         </nav>
         <div className="sidebar-footer">
           <strong>See the scope before you build.</strong>
-          <p>Evidence first. Human review always.</p>
+          <p>Evidence first. Human review always. Progress lives in memory only; refreshing clears the session.</p>
           <button type="button" className="button" onClick={reset}>
             Start over
           </button>
@@ -458,6 +489,42 @@ export default function App() {
                 Return to analyzed project
               </button>
             </Notice>
+          )}
+
+          {project && readiness && view !== 'intake' && view !== 'manual' && (
+            <section className="workflow-bar" aria-label="Guided review progress">
+              <div className="workflow-summary">
+                <span className={`tag ${readiness.readinessState === 'reviewed_draft_no_blockers' ? 'confirmed' : readiness.unresolvedConflicts > 0 ? 'missing' : 'pending'}`}>
+                  {readiness.readinessLabel}
+                </span>
+                <span className="small">
+                  Pending reviews: <strong>{readiness.totalPendingReviews}</strong> · Conflicts:{' '}
+                  <strong>{readiness.unresolvedConflicts}</strong> · Critical blockers:{' '}
+                  <strong>{readiness.blockerCount}</strong> · Open questions:{' '}
+                  <strong>{readiness.openQuestionsCount}</strong>
+                </span>
+              </div>
+              <div className="toolbar">
+                {view !== 'review' && readiness.totalPendingReviews > 0 && (
+                  <button type="button" className="button" onClick={() => navigate('review')}>
+                    Finish pending review ({readiness.totalPendingReviews})
+                  </button>
+                )}
+                {view !== 'questions' &&
+                  (readiness.unresolvedConflicts > 0 || readiness.openQuestionsCount > 0) && (
+                    <button type="button" className="button" onClick={() => navigate('questions')}>
+                      {readiness.unresolvedConflicts > 0
+                        ? `Resolve conflicts (${readiness.unresolvedConflicts})`
+                        : `Prioritized questions (${readiness.openQuestionsCount})`}
+                    </button>
+                  )}
+                {view !== 'brief' && (
+                  <button type="button" className="button" onClick={() => navigate('brief')}>
+                    Brief readiness →
+                  </button>
+                )}
+              </div>
+            </section>
           )}
 
           {view === 'intake' && (
@@ -591,9 +658,35 @@ export default function App() {
                     </button>
                   </div>
 
-                  <p className="small muted">
-                    Offline Demo uses the repository&apos;s pre-built fixture mappings, never a live AI response. Editing a sample disables the fixture button.
-                  </p>
+                  {!busy && (
+                    <div className="intake-guidance">
+                      <p className="small">
+                        <strong>Which path should I use?</strong>{' '}
+                        <strong>Analyze with AI</strong> uses the live server endpoint once consent is checked;{' '}
+                        <strong>Offline Demo</strong> evaluates an unmodified sample using local repo fixtures (zero network calls);{' '}
+                        <strong>Manual Mode</strong> lets you map any custom request completely offline.
+                      </p>
+                      {(!valid || !consent || !PROVIDER_DISCLOSURE || !preset) && (
+                        <p className="small muted" role="status">
+                          {!request.trim()
+                            ? 'Enter or select a client request above to enable evaluation.'
+                            : !valid
+                              ? 'Shorten the request below the length/byte limit to enable AI or Manual evaluation.'
+                              : !PROVIDER_DISCLOSURE
+                                ? 'Live AI is unavailable in this environment; choose Offline Demo (with an unmodified sample) or Manual Mode.'
+                                : !consent
+                                  ? 'Check the privacy consent box above for Live AI, or choose Offline Demo / Manual Mode with no consent needed.'
+                                  : !preset
+                                    ? 'Custom or edited text uses Analyze with AI or Manual Mode (Offline Demo applies only to unmodified sample presets).'
+                                    : ''}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <Notice kind="warning">
+                    <strong>Session-only memory:</strong> BriefReady does not save drafts, reviews, or briefs to browser storage or a database. Refreshing or closing this tab clears active session state.
+                  </Notice>
                   {!project && (
                     <p className="small muted">
                       The review, ScopeLens, questions and brief unlock after a successful local or live evaluation.
@@ -639,6 +732,7 @@ export default function App() {
               onReviewRequirement={handleReviewRequirement}
               onReviewCapability={handleReviewCapability}
               onNext={() => navigate('scope')}
+              onNavigate={navigate}
             />
           )}
           {view === 'scope' && project && (
@@ -657,10 +751,20 @@ export default function App() {
               onReply={reply}
               onResolve={conflict}
               onNext={() => navigate('brief')}
+              onNavigate={navigate}
+              lastReplyDiff={lastReplyDiff}
+              onDismissReplyDiff={() => setLastReplyDiff(null)}
+              scopeOverrideCount={scopeOverrideCount}
             />
           )}
           {view === 'brief' && project && session && (
-            <Brief key={sessionId} p={project} mode={session.mode} onEdit={editBriefField} />
+            <Brief
+              key={sessionId}
+              p={project}
+              mode={session.mode}
+              onEdit={editBriefField}
+              onNavigate={navigate}
+            />
           )}
           {view === 'manual' && (
             <Manual key={sessionId} request={request} setRequest={changeRequest} onStart={manual} disabled={busy} />
