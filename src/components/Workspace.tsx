@@ -28,7 +28,13 @@ import type {
 } from '../types/brief';
 import { getProviderDisclosureConfig } from '../utils/privacy';
 import { getMapRequestBodyBytes, MAX_REQUEST_BODY_BYTES, MAX_REQUEST_CODE_UNITS } from '../utils/mapRequest';
-import { applyScopeLensChange, resolveScopeLensView } from '../utils/scopeLensState';
+import {
+  applyScopeLensChange,
+  buildScopeLensPresentation,
+  resolveCanonicalDecisionLabels,
+  resolveScopeLensView,
+  type ScopeLensLastAction,
+} from '../utils/scopeLensState';
 import {
   findNextPendingReviewTarget,
   getWorkflowReadinessSummary,
@@ -887,6 +893,13 @@ export function ScopeLens({
   onNext: () => void;
 }) {
   const [lastInvalidations, setLastInvalidations] = useState<InvalidatedScopeLensSelection[]>([]);
+  const [lastAction, setLastAction] = useState<ScopeLensLastAction | null>(null);
+  const impactRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setLastInvalidations([]);
+    setLastAction(null);
+  }, [p]);
 
   let viewModel: ReturnType<typeof resolveScopeLensView>;
   try {
@@ -909,6 +922,7 @@ export function ScopeLens({
             onClick={() => {
               setSelections({});
               setLastInvalidations([]);
+              setLastAction({ kind: 'cleared_all' });
             }}
           >
             Clear all simulations
@@ -935,12 +949,41 @@ export function ScopeLens({
   const displayedInvalidations =
     invalidatedSelections.length > 0 ? invalidatedSelections : lastInvalidations;
 
+  const presentation = buildScopeLensPresentation(
+    p,
+    reconciliation,
+    displayedInvalidations,
+    lastAction
+  );
+
   const optionEntries = applicableDecisions.filter((entry) => !!entry.decision.options?.length);
 
   function change(id: string, options: string[]) {
+    const hadBefore = (reconciledHypotheticalSelections[id]?.length ?? 0) > 0;
     const result = applyScopeLensChange(p, reconciledHypotheticalSelections, id, options);
     setLastInvalidations(result.invalidatedSelections);
+    setLastAction({
+      kind:
+        options.length === 0
+          ? hadBefore
+            ? 'cleared_one'
+            : 'deselected'
+          : hadBefore
+            ? 'switched'
+            : 'selected',
+      decisionId: id,
+    });
     setSelections(result.nextSelections);
+  }
+
+  function jumpToImpact() {
+    const target = impactRef.current;
+    if (!target) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    target.focus({ preventScroll: true });
   }
 
   return (
@@ -948,16 +991,17 @@ export function ScopeLens({
       <Heading
         eyebrow="03 / SCOPELENS"
         title="Explore before committing."
-        subtitle="Compare how different decisions might change the work. Nothing here records a client decision."
+        subtitle="Test architectural branches in a safe sandbox. Hypothetical choices preview modeled work, questions, and blocker shifts without altering actual requirements or briefs."
       />
       <Notice kind="warning">{diff.bannerText}</Notice>
-      {displayedInvalidations.length > 0 && (
+      {presentation.invalidationsDisplay.length > 0 && (
         <Notice>
           <strong>Invalidated or incompatible selections cleared:</strong>
           <ul className="clean-list">
-            {displayedInvalidations.map((inv, idx) => (
+            {presentation.invalidationsDisplay.map((inv, idx) => (
               <li key={`${inv.decisionId}-${idx}`}>
-                <code>{inv.decisionId}</code> ({inv.attemptedOptions.join(', ')}): {inv.reason}
+                <strong>{inv.decisionTitle}</strong> (<code>{inv.decisionId}</code>) —{' '}
+                {inv.attemptedOptionLabels.join(', ')}: {inv.reason}
               </li>
             ))}
           </ul>
@@ -968,6 +1012,30 @@ export function ScopeLens({
           The engine reports changes with no hypothetical choices selected. These diagnostic results require engine-owner verification; do not interpret them as a scenario outcome.
         </Notice>
       )}
+
+      <section className="scopelens-summary-strip" aria-label="ScopeLens live simulation status">
+        <div className="scopelens-summary-copy">
+          <span className="small">
+            <strong>
+              {activeHypotheticalCount} hypothetical override
+              {activeHypotheticalCount === 1 ? '' : 's'} active
+            </strong>
+          </span>
+          <p role="status" aria-live="polite" className="small muted">
+            {presentation.liveAnnouncement}
+          </p>
+        </div>
+        <div className="toolbar">
+          <button
+            type="button"
+            className="button impact-jump"
+            onClick={jumpToImpact}
+          >
+            Jump to full impact ↓
+          </button>
+        </div>
+      </section>
+
       <div className="split">
         <Panel title="Hypothetical choices">
           <div className="toolbar">
@@ -978,13 +1046,17 @@ export function ScopeLens({
               onClick={() => {
                 setSelections({});
                 setLastInvalidations([]);
+                setLastAction({ kind: 'cleared_all' });
               }}
             >
               Clear all simulations
             </button>
-            <span role="status" className="small muted">
-              {activeHypotheticalCount} hypothetical override
-              {activeHypotheticalCount === 1 ? '' : 's'} active
+            <span className="small muted">
+              {presentation.activeOverrides.length > 0
+                ? `Active: ${presentation.activeOverrides
+                    .map((o) => o.options.map((opt) => opt.label).join(', '))
+                    .join(' · ')}`
+                : 'No hypothetical overrides active.'}
             </span>
           </div>
           {optionEntries.map((entry) => {
@@ -992,6 +1064,10 @@ export function ScopeLens({
             const detail = reconciledSelectionDetails[n.id];
             const isHypothetical = detail?.source === 'hypothetical_override';
             const isBaseline = detail?.source === 'actual_baseline';
+            const resolvedSummary = isHypothetical
+              ? resolveCanonicalDecisionLabels(n.id, entry.selectedOptions)
+              : null;
+            const isLatestChangedCard = lastAction?.decisionId === n.id && isHypothetical;
             return (
               <article className="requirement" key={n.id}>
                 <div className="item-heading">
@@ -1005,6 +1081,15 @@ export function ScopeLens({
                     Currently confirmed in actual scope; select another option to preview a hypothetical alternative.
                   </p>
                 )}
+                {resolvedSummary && (
+                  <p className="small">
+                    Simulated choice:{' '}
+                    <strong>{resolvedSummary.options.map((opt) => opt.label).join(', ')}</strong>
+                    {resolvedSummary.options.some((opt) => opt.isOpenEnded)
+                      ? ' (unresolved open choice)'
+                      : ''}
+                  </p>
+                )}
                 <Options
                   node={n}
                   values={entry.selectedOptions}
@@ -1012,6 +1097,24 @@ export function ScopeLens({
                   clearLabel="Clear hypothetical override"
                   onChange={(v) => change(n.id, v)}
                 />
+                {isLatestChangedCard && (
+                  <div className="scopelens-inline-impact">
+                    <span className="small">
+                      <strong>Latest selection effect:</strong>{' '}
+                      {presentation.workState === 'modeled_work'
+                        ? `${diff.addedPotentialWork.length} modeled additional item${
+                            diff.addedPotentialWork.length === 1 ? '' : 's'
+                          }`
+                        : presentation.workEmptyMessage}{' '}
+                      · {diff.addedQuestions.length} new question
+                      {diff.addedQuestions.length === 1 ? '' : 's'} · Simulated blockers:{' '}
+                      {presentation.blockerComparison.simulatedCount}
+                    </span>{' '}
+                    <button type="button" className="link-button" onClick={jumpToImpact}>
+                      Inspect impact ↓
+                    </button>
+                  </div>
+                )}
               </article>
             );
           })}
@@ -1020,25 +1123,115 @@ export function ScopeLens({
           )}
         </Panel>
 
-        <div className="stack">
+        <div
+          id="scopelens-impact"
+          ref={impactRef}
+          tabIndex={-1}
+          className="stack scopelens-impact"
+          aria-label="ScopeLens simulated impact results"
+        >
+          <Panel title="Active simulation summary">
+            {presentation.activeOverrides.length > 0 ? (
+              <ul className="clean-list small">
+                {presentation.activeOverrides.map((item) => (
+                  <li key={item.decisionId}>
+                    <strong>{item.decisionTitle}:</strong>{' '}
+                    {item.options.map((opt) => opt.label).join(', ')}
+                    {item.hasOpenEnded && !item.hasConcrete ? ' (unresolved choice)' : ''}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">
+                No active hypothetical selections. Select an option on the left to compare impact.
+              </p>
+            )}
+            {presentation.selectionMix === 'mixed' && (
+              <p className="small warning-text">
+                Mixed concrete and unresolved selections active: concrete choices model dependencies above/below while unresolved choices keep those areas open.
+              </p>
+            )}
+          </Panel>
+
           <Panel title="Potential additional work">
             {diff.incompatibilityErrors.length > 0 ? (
               <>
                 <Notice kind="error">Choose compatible options to continue.</Notice>
                 <List values={diff.incompatibilityErrors} empty="" />
               </>
+            ) : presentation.workState === 'modeled_work' ? (
+              <div className="stack">
+                {presentation.deliverables.length > 0 && (
+                  <div>
+                    <strong>Modeled deliverables ({presentation.deliverables.length})</strong>
+                    <List values={presentation.deliverables} empty="" />
+                  </div>
+                )}
+                {presentation.dependencies.length > 0 && (
+                  <div>
+                    <strong>Modeled dependencies ({presentation.dependencies.length})</strong>
+                    <List values={presentation.dependencies} empty="" />
+                  </div>
+                )}
+                {presentation.otherModeledWork.length > 0 && (
+                  <div>
+                    <strong>Other modeled scope items ({presentation.otherModeledWork.length})</strong>
+                    <List values={presentation.otherModeledWork} empty="" />
+                  </div>
+                )}
+              </div>
             ) : (
-              <List
-                values={diff.addedPotentialWork}
-                empty="Select a hypothetical option to explore its effects."
-              />
+              <p className={presentation.workState === 'no_selection' ? 'muted' : 'small'}>
+                {presentation.workEmptyMessage}
+              </p>
             )}
           </Panel>
+
           <Panel title="Additional questions">
-            <List values={diff.addedQuestions.map((q) => `[${q.priority}] ${q.text}`)} />
-            <p className="small">Suppressed questions: {diff.suppressedQuestionIds.length}</p>
-            <p className="small">Simulated blocker count: {diff.simulatedBlockers.blockerCount}</p>
+            {diff.addedQuestions.length > 0 ? (
+              <List values={diff.addedQuestions.map((q) => `[${q.priority}] ${q.text}`)} />
+            ) : (
+              <p className={presentation.questionState === 'no_selection' ? 'muted' : 'small'}>
+                {presentation.questionsEmptyMessage}
+              </p>
+            )}
+
+            <div className="readiness-mini">
+              <p className="small">
+                <strong>Suppressed questions (visible active list):</strong>{' '}
+                {presentation.reportedSuppressedCount}
+              </p>
+              {presentation.identifiableSuppressedQuestions.length > 0 && (
+                <List values={presentation.identifiableSuppressedQuestions} empty="" />
+              )}
+              {presentation.unavailableSuppressedCount > 0 && (
+                <p className="small muted">
+                  {presentation.unavailableSuppressedCount} additional suppressed question
+                  {presentation.unavailableSuppressedCount === 1 ? '' : 's'} reported without visible label in the current active question list.
+                </p>
+              )}
+            </div>
+
+            <div className="readiness-mini">
+              <div className="blocker-compare">
+                <div className="mini-card">
+                  <span className="small muted">Actual open blockers</span>
+                  <div className="compare-count">{presentation.blockerComparison.actualCount}</div>
+                  <p className="small">{presentation.blockerComparison.actualStatusLabel}</p>
+                </div>
+                <div className="mini-card">
+                  <span className="small muted">Simulated scenario blockers</span>
+                  <div className="compare-count">{presentation.blockerComparison.simulatedCount}</div>
+                  <p className="small">{presentation.blockerComparison.simulatedStatusLabel}</p>
+                </div>
+              </div>
+              <p className="small muted">{presentation.blockerComparison.semanticsNote}</p>
+              {presentation.blockerComparison.simulatedItems.length > 0 && (
+                <List values={presentation.blockerComparison.simulatedItems} empty="" />
+              )}
+            </div>
           </Panel>
+
           <Panel title="Actual scope · unchanged">
             <p>{p.blockers.statusLabel}</p>
             <p className="small muted">Real replies must be recorded in Questions &amp; Replies.</p>

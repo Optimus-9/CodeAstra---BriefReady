@@ -66,4 +66,18 @@
 @media (max-width:640px) {
   .workflow-bar { padding:12px; border-radius:14px; }
   .group-card { padding:12px; border-radius:14px; }
+  .blocker-compare { grid-template-columns:1fr; }
+}
+
+/* Phase 2 ScopeLens UX Refinement Addendum styles */
+.scopelens-summary-strip { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; background:#f6fdef; border:1px solid #c1d9ae; border-radius:14px; padding:12px 16px; margin-bottom:20px; }
+.scopelens-summary-copy { flex:1 1 260px; min-width:0; }
+.scopelens-summary-copy p { margin:4px 0 0; }
+.scopelens-inline-impact { background:#f6fdef; border:1px solid #c1d9ae; border-radius:10px; padding:8px 12px; margin-top:10px; }
+.scopelens-impact:focus { outline:3px solid #285aa2; outline-offset:3px; border-radius:18px; }
+.blocker-compare { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:10px; }
+.blocker-compare .mini-card { border:1px solid #dedee2; border-radius:12px; padding:12px; background:#fafafa; }
+.compare-count { font-size:32px; font-weight:800; line-height:1.1; margin:4px 0; font-variant-numeric:tabular-nums; }
+@media (min-width:901px) {
+  .scopelens-impact { position:sticky; top:16px; max-height:calc(100vh - 32px); overflow-y:auto; padding-right:4px; }
 }
