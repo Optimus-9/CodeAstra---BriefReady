@@ -227,11 +227,86 @@ describe('mapRequest client and failure handling', () => {
   });
 
   it('sanitizes stack traces, HTML, and credential strings from backend messages', () => {
-    const dirty = '<b>Error</b> AIzaSyDemoSecretKey12345 GEMINI_API_KEY\n  at handler (/app/api/map.ts:12:3)';
+    const dirty =
+      '<b>Error</b> AIzaSyDemoSecretKey12345 AQ.Ab8RN6MockSecretTokenForUnitTestCheck012345 GEMINI_API_KEY\n  at handler (/app/api/map.ts:12:3)';
     const clean = sanitizeErrorMessage(dirty);
     expect(clean).not.toContain('<b>');
     expect(clean).not.toContain('AIzaSyDemoSecretKey12345');
+    expect(clean).not.toContain('AQ.Ab8RN6');
     expect(clean).not.toContain('GEMINI_API_KEY');
     expect(clean).not.toContain('/app/api/map.ts');
+  });
+
+  it('handles HTTP 403 regional/origin denial and valid Retry-After headers without retrying', async () => {
+    const controller = new AbortController();
+    const denied = await submitMapRequest({
+      requestText: 'Build a booking site.',
+      consentGiven: true,
+      providerDisclosureConfigured: true,
+      signal: controller.signal,
+      isTimedOut: () => false,
+      fetchImpl: vi.fn(async () => textResponse('Forbidden', 403)),
+    });
+    expect(denied.ok).toBe(false);
+    if (!denied.ok && !denied.aborted) {
+      expect(denied.status).toBe(403);
+      expect(denied.message).toContain('Manual Mode');
+      expect(denied.retryAfterSeconds).toBeUndefined();
+    }
+
+    const rateLimited = await submitMapRequest({
+      requestText: 'Build a booking site.',
+      consentGiven: true,
+      providerDisclosureConfigured: true,
+      signal: controller.signal,
+      isTimedOut: () => false,
+      fetchImpl: vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              ok: false,
+              errorCode: 'RATE_LIMITED',
+              message: 'Too busy',
+              fallbackAvailable: true,
+            }),
+            {
+              status: 429,
+              headers: {
+                'Content-Type': 'application/json',
+                'Retry-After': '15',
+              },
+            }
+          )
+      ),
+    });
+    expect(rateLimited.ok).toBe(false);
+    if (!rateLimited.ok && !rateLimited.aborted) {
+      expect(rateLimited.status).toBe(429);
+      expect(rateLimited.retryAfterSeconds).toBe(15);
+      expect(rateLimited.message).toContain('15s');
+    }
+
+    const badRetryAfter = await submitMapRequest({
+      requestText: 'Build a booking site.',
+      consentGiven: true,
+      providerDisclosureConfigured: true,
+      signal: controller.signal,
+      isTimedOut: () => false,
+      fetchImpl: vi.fn(
+        async () =>
+          new Response('Service Unavailable', {
+            status: 503,
+            headers: {
+              'Content-Type': 'text/plain',
+              'Retry-After': 'not-a-number',
+            },
+          })
+      ),
+    });
+    expect(badRetryAfter.ok).toBe(false);
+    if (!badRetryAfter.ok && !badRetryAfter.aborted) {
+      expect(badRetryAfter.status).toBe(503);
+      expect(badRetryAfter.retryAfterSeconds).toBeUndefined();
+    }
   });
 });

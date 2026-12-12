@@ -23,6 +23,7 @@ export type LlmAdapterErrorCode =
 
 export type LlmFailureStage =
   | 'configuration'
+  | 'concurrency_limit'
   | 'fetch_timeout'
   | 'fetch_network'
   | 'upstream_rate_limit'
@@ -38,6 +39,7 @@ export type LlmFailureStage =
 
 export const LLM_FAILURE_STAGES: readonly LlmFailureStage[] = [
   'configuration',
+  'concurrency_limit',
   'fetch_timeout',
   'fetch_network',
   'upstream_rate_limit',

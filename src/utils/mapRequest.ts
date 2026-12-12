@@ -12,7 +12,14 @@ export type RequestValidationResult =
 export type MapRequestResult =
   | { ok: true; mapping: SemanticMappingCandidate }
   | { ok: false; aborted: true; timedOut: boolean; message: string }
-  | { ok: false; aborted: false; status?: number; errorCode?: string; message: string };
+  | {
+      ok: false;
+      aborted: false;
+      status?: number;
+      errorCode?: string;
+      retryAfterSeconds?: number;
+      message: string;
+    };
 
 const utf8Encoder = new TextEncoder();
 
@@ -44,6 +51,7 @@ export function sanitizeErrorMessage(raw: string): string {
   const cleaned = raw
     .replace(/<[^>]*>/g, ' ')
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[redacted]')
+    .replace(/\bAQ\.[0-9A-Za-z._-]{16,}/g, '[redacted]')
     .replace(/\bGEMINI_API_KEY\b/gi, '[redacted]')
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -58,15 +66,33 @@ export function sanitizeErrorMessage(raw: string): string {
   return cleaned.length > 240 ? `${cleaned.slice(0, 237)}...` : cleaned;
 }
 
-export function messageForHttpStatus(status: number, backendMessage?: string, errorCode?: string): string {
+export function parseRetryAfterSeconds(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return undefined;
+  return Math.min(parsed, 3600);
+}
+
+export function messageForHttpStatus(
+  status: number,
+  backendMessage?: string,
+  errorCode?: string,
+  retryAfterSeconds?: number
+): string {
   const detail = backendMessage ? sanitizeErrorMessage(backendMessage) : '';
   const suffix = ' Your request is preserved. Retry or use Manual Mode.';
+  const waitHint =
+    retryAfterSeconds !== undefined ? ` Suggested wait: ~${retryAfterSeconds}s.` : '';
 
   switch (status) {
     case 400:
       return detail
         ? `Invalid request (${errorCode || '400'}): ${detail}`
         : 'The AI service rejected the request as invalid or missing consent (HTTP 400).' + suffix;
+    case 403:
+      return 'Live AI access was declined for this region or request origin (HTTP 403). Your request is preserved. Use Offline Demo or Manual Mode.';
     case 404:
       return 'The AI endpoint (/api/map-request) is unavailable in this environment. Use Offline Demo or Manual Mode, or run with Vercel CLI.';
     case 405:
@@ -80,7 +106,7 @@ export function messageForHttpStatus(status: number, backendMessage?: string, er
         ? `Request could not be processed by the AI provider: ${detail}`
         : 'The AI provider blocked or could not process this request (HTTP 422). Rephrase the request or use Manual Mode.';
     case 429:
-      return 'AI rate limit exceeded (HTTP 429). Wait briefly before retrying, or switch to Manual Mode.';
+      return `AI rate limit exceeded (HTTP 429). Wait briefly before retrying, or switch to Manual Mode.${waitHint}`;
     case 500:
       return 'The AI service encountered an internal or configuration error (HTTP 500). Use Offline Demo or Manual Mode.';
     case 502:
@@ -88,7 +114,7 @@ export function messageForHttpStatus(status: number, backendMessage?: string, er
         ? `AI provider failure (HTTP 502): ${detail}`
         : 'The AI provider failed or returned unusable output (HTTP 502).' + suffix;
     case 503:
-      return 'The AI service is temporarily unavailable (HTTP 503).' + suffix;
+      return `The AI service is temporarily unavailable (HTTP 503).${suffix}${waitHint}`;
     case 504:
       return 'The AI provider timed out (HTTP 504).' + suffix;
     default:
@@ -175,6 +201,8 @@ export async function submitMapRequest({
     };
   }
 
+  const retryAfterSeconds = parseRetryAfterSeconds(response.headers?.get('retry-after') ?? null);
+
   let raw: unknown;
   try {
     raw = await response.json();
@@ -183,7 +211,8 @@ export async function submitMapRequest({
       ok: false,
       aborted: false,
       status: response.status,
-      message: messageForHttpStatus(response.status),
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      message: messageForHttpStatus(response.status, undefined, undefined, retryAfterSeconds),
     };
   }
 
@@ -194,7 +223,8 @@ export async function submitMapRequest({
         ok: false,
         aborted: false,
         status: response.status,
-        message: messageForHttpStatus(response.status),
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+        message: messageForHttpStatus(response.status, undefined, undefined, retryAfterSeconds),
       };
     }
     return {
@@ -211,7 +241,13 @@ export async function submitMapRequest({
       aborted: false,
       status: response.status,
       errorCode: parsed.data.errorCode,
-      message: messageForHttpStatus(response.status || 500, parsed.data.message, parsed.data.errorCode),
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      message: messageForHttpStatus(
+        response.status || 500,
+        parsed.data.message,
+        parsed.data.errorCode,
+        retryAfterSeconds
+      ),
     };
   }
 
@@ -220,7 +256,8 @@ export async function submitMapRequest({
       ok: false,
       aborted: false,
       status: response.status,
-      message: messageForHttpStatus(response.status),
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      message: messageForHttpStatus(response.status, undefined, undefined, retryAfterSeconds),
     };
   }
 
