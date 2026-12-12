@@ -402,7 +402,7 @@ export function reconcileScopeLens(
     clonedReplies,
     {
       conflicts: clonedConflicts,
-      maxQuestions: 50,
+      maxQuestions: Number.POSITIVE_INFINITY,
       capabilities: clonedCapabilities,
       selectedOptionsByDecision: baselineSelections,
     }
@@ -414,7 +414,7 @@ export function reconcileScopeLens(
     simulatedReplies,
     {
       conflicts: clonedConflicts,
-      maxQuestions: 50,
+      maxQuestions: Number.POSITIVE_INFINITY,
       capabilities: clonedCapabilities,
       selectedOptionsByDecision: workingConcrete,
     }
@@ -427,7 +427,7 @@ export function reconcileScopeLens(
     (q) => !actualQuestionIdSet.has(q.id)
   );
 
-  const suppressedQuestionIds: string[] = actualState.questions
+  const suppressedQuestionIds: string[] = actualFull.questions
     .filter((q) => !simQuestionIdSet.has(q.id))
     .map((q) => q.id);
 

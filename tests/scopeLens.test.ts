@@ -440,4 +440,176 @@ describe('scopeLens', () => {
     // Actual project state strictly immutable
     expect(state).toEqual(snapshot);
   });
+
+  it('reports lower-ranked (>8th) resolved questions in suppressedQuestionIds without false suppression on rank shifts or undecided overrides', () => {
+    // 1. Unreviewed Salon Booking + Actor Exclusion fixture (>8 unanswered decisions: visual_references falls outside visible top-8)
+    const unreviewedSalon = evaluateProjectState({
+      originalRequest: SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText,
+      mapping: MOCK_MAPPINGS.salon_scopelens,
+      mappingMode: 'ai',
+    });
+    const unreviewedSnapshot = deepClone(unreviewedSalon);
+    const unreviewedAll = reconcileScopeLens(unreviewedSalon, {});
+    expect(unreviewedAll.applicableDecisions.length).toBeGreaterThan(8);
+    expect(
+      unreviewedSalon.questions.some((q) => q.decisionId === 'visual_references')
+    ).toBe(false);
+
+    const resolveLowerVisual = simulateScopeLens(unreviewedSalon, {
+      visual_references: ['client_provides_refs'],
+    });
+    expect(resolveLowerVisual.incompatibilityErrors).toEqual([]);
+    expect(resolveLowerVisual.suppressedQuestionIds).toContain(
+      'q_visual_references'
+    );
+    expect(unreviewedSalon).toEqual(unreviewedSnapshot);
+
+    // 2. Baseline >8 unanswered questions where `booking_deposit` sits outside the visible top-8 list
+    const multiModuleSource =
+      'Build a salon booking website with a contact inquiry form. No customer accounts.';
+    const state = evaluateProjectState({
+      originalRequest: multiModuleSource,
+      mapping: {
+        goal: 'Salon website with booking and inquiry form',
+        capabilities: [
+          {
+            id: 'display_catalog',
+            actor: 'customer',
+            applicability: 'candidate_active',
+            quote: 'salon booking website',
+            confidence: 'high',
+          },
+          {
+            id: 'capture',
+            actor: 'customer',
+            applicability: 'candidate_active',
+            quote: 'contact inquiry form',
+            confidence: 'high',
+          },
+          {
+            id: 'booking',
+            actor: 'customer',
+            applicability: 'candidate_active',
+            quote: 'booking',
+            confidence: 'high',
+          },
+          {
+            id: 'access',
+            actor: 'customer',
+            applicability: 'excluded',
+            accessPolicy: 'prohibited',
+            constraint: 'No customer accounts',
+            quote: 'No customer accounts',
+            confidence: 'high',
+          },
+        ],
+        explicitItems: [
+          {
+            field: 'customer_accounts_exclusion',
+            value: 'No customer accounts',
+            status: 'Confirmed',
+            polarity: 'negative_constraint',
+            owner: 'shared',
+            actor: 'customer',
+            quote: 'No customer accounts',
+            reason: 'Explicit exclusion.',
+            capabilityId: 'access',
+          },
+        ],
+        vagueTerms: [],
+        unmappedCandidates: [],
+      },
+      mappingMode: 'ai',
+    });
+
+    const snapshot = deepClone(state);
+    const baselineReconcile = reconcileScopeLens(state, {});
+
+    // Case 1: >8 unanswered questions exist while visible `state.questions` is capped at 8 and excludes `q_booking_deposit`
+    expect(baselineReconcile.applicableDecisions.length).toBeGreaterThan(8);
+    expect(state.questions).toHaveLength(8);
+    expect(
+      state.questions.some((q) => q.decisionId === 'booking_deposit')
+    ).toBe(false);
+
+    // Cases 2 & 3: Resolving lower-ranked `booking_deposit` reports `q_booking_deposit` in `suppressedQuestionIds`
+    const depositDiff = simulateScopeLens(state, {
+      booking_deposit: ['no_deposit'],
+    });
+    expect(depositDiff.incompatibilityErrors).toEqual([]);
+    expect(depositDiff.suppressedQuestionIds).toEqual(['q_booking_deposit']);
+
+    // Case 4: Adding hypothetical child questions that shift lower-ranked questions down must NOT falsely mark them suppressed
+    const liveDiff = simulateScopeLens(state, {
+      booking_workflow: ['live_reservation'],
+    });
+    expect(liveDiff.incompatibilityErrors).toEqual([]);
+    expect(liveDiff.addedQuestions.map((q) => q.decisionId)).toEqual(
+      expect.arrayContaining([
+        'slot_availability',
+        'reservation_state',
+        'booking_conflict_handling',
+      ])
+    );
+    expect(liveDiff.suppressedQuestionIds).toEqual(['q_booking_workflow']);
+    expect(liveDiff.suppressedQuestionIds).not.toContain('q_booking_deposit');
+    expect(liveDiff.suppressedQuestionIds).not.toContain('q_visual_references');
+    expect(liveDiff.suppressedQuestionIds).not.toContain('q_capture_confirmation');
+
+    // Case 5: Undecided / unresolved selection must NOT suppress any question
+    const undecidedDepositDiff = simulateScopeLens(state, {
+      booking_deposit: ['undecided'],
+    });
+    expect(undecidedDepositDiff.incompatibilityErrors).toEqual([]);
+    expect(undecidedDepositDiff.suppressedQuestionIds).toEqual([]);
+
+    const otherOpenDiff = simulateScopeLens(state, {
+      booking_workflow: ['other'],
+    });
+    expect(otherOpenDiff.incompatibilityErrors).toEqual([]);
+    expect(otherOpenDiff.suppressedQuestionIds).toEqual([]);
+
+    // Case 6: Clearing the hypothetical override restores exact baseline expectation
+    const cleared = reconcileScopeLens(state, {});
+    expect(cleared.diff.incompatibilityErrors).toEqual([]);
+    expect(cleared.diff.suppressedQuestionIds).toEqual([]);
+    expect(cleared.diff.addedQuestions).toEqual([]);
+    expect(cleared.reconciledSelections).toEqual({});
+
+    // Case 7: Existing booking parent/child pruning (live_reservation + reservation_state -> manual_approval)
+    const liveWithChild = reconcileScopeLens(state, {
+      booking_workflow: ['live_reservation'],
+      reservation_state: ['managed_db'],
+      booking_deposit: ['no_deposit'],
+    });
+    expect(liveWithChild.diff.incompatibilityErrors).toEqual([]);
+    expect(liveWithChild.diff.suppressedQuestionIds).toEqual(
+      expect.arrayContaining(['q_booking_workflow', 'q_booking_deposit'])
+    );
+
+    const prunedSwitch = reconcileScopeLens(state, {
+      booking_workflow: ['manual_approval'],
+      reservation_state: ['managed_db'],
+      booking_deposit: ['no_deposit'],
+    });
+    expect(prunedSwitch.reconciledSelections).toEqual({
+      booking_workflow: ['manual_approval'],
+      booking_deposit: ['no_deposit'],
+    });
+    expect(prunedSwitch.invalidatedSelections.map((i) => i.decisionId)).toEqual([
+      'reservation_state',
+    ]);
+
+    const afterPrune = reconcileScopeLens(state, prunedSwitch.reconciledSelections);
+    expect(afterPrune.diff.incompatibilityErrors).toEqual([]);
+    expect(afterPrune.diff.addedQuestions.map((q) => q.decisionId)).toEqual(
+      expect.arrayContaining(['staff_approval', 'request_form_fields'])
+    );
+    expect(afterPrune.diff.suppressedQuestionIds).toEqual(
+      expect.arrayContaining(['q_booking_workflow', 'q_booking_deposit'])
+    );
+
+    // Case 8: Actual ProjectState remains completely immutable
+    expect(state).toEqual(snapshot);
+  });
 });
