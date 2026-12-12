@@ -1198,16 +1198,24 @@ export function ScopeLens({
 
             <div className="readiness-mini">
               <p className="small">
-                <strong>Suppressed questions (visible active list):</strong>{' '}
+                <strong>Total suppressed questions:</strong>{' '}
                 {presentation.reportedSuppressedCount}
               </p>
               {presentation.identifiableSuppressedQuestions.length > 0 && (
-                <List values={presentation.identifiableSuppressedQuestions} empty="" />
+                <>
+                  {presentation.unavailableSuppressedCount > 0 && (
+                    <p className="small muted">
+                      Shown from visible active list ({presentation.identifiableSuppressedQuestions.length} of{' '}
+                      {presentation.reportedSuppressedCount}):
+                    </p>
+                  )}
+                  <List values={presentation.identifiableSuppressedQuestions} empty="" />
+                </>
               )}
               {presentation.unavailableSuppressedCount > 0 && (
                 <p className="small muted">
                   {presentation.unavailableSuppressedCount} additional suppressed question
-                  {presentation.unavailableSuppressedCount === 1 ? '' : 's'} reported without visible label in the current active question list.
+                  {presentation.unavailableSuppressedCount === 1 ? '' : 's'} ranked outside the visible active top-8 list (canonical label not cached in active summary).
                 </p>
               )}
             </div>

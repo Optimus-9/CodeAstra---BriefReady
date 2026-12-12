@@ -27,7 +27,7 @@ interface JsonSchemaNode {
 /**
  * Intentional provider-vs-Zod schema differences:
  * - `explicitItems[].decisionId`: Zod accepts structurally valid `string`;
- *   Gemini restricts values via `enum` to the 31 registered decision IDs.
+ *   Gemini restricts values via `enum` to the 36 registered decision IDs.
  * - `explicitItems[].selectedOptions[]`: Zod accepts `string[]`;
  *   Gemini restricts item entries via `enum` to registered concrete option IDs
  *   (excluding `'other'` and `'undecided'`).
@@ -128,6 +128,56 @@ function assertRecursiveSchemaParity(
   throw new Error(`Unhandled Zod typeName at ${nodePath}: ${def.typeName}`);
 }
 
+const EXPECTED_CANONICAL_CAPABILITY_IDS = [
+  'display_catalog',
+  'capture',
+  'booking',
+  'orders',
+  'payments',
+  'access',
+  'admin',
+  'content',
+] as const;
+
+const EXPECTED_CANONICAL_DECISION_IDS = [
+  'target_deadline',
+  'primary_scope_boundaries',
+  'content_ownership',
+  'definition_of_done',
+  'catalog_scope',
+  'visual_references',
+  'capture_fields',
+  'capture_destination',
+  'capture_confirmation',
+  'booking_workflow',
+  'staff_approval',
+  'request_form_fields',
+  'slot_availability',
+  'reservation_state',
+  'booking_conflict_handling',
+  'service_specific_approval',
+  'booking_deposit',
+  'order_workflow',
+  'order_fulfillment',
+  'order_delivery_details',
+  'order_pickup_details',
+  'order_customization',
+  'order_customization_details',
+  'order_status_updates',
+  'payment_requirement',
+  'payment_methods',
+  'payment_gateway',
+  'refund_cancellation_policy',
+  'customer_authentication',
+  'staff_authentication',
+  'admin_roles_permissions',
+  'admin_operational_handling',
+  'content_copy_source',
+  'content_visual_assets',
+  'hosting_and_domain',
+  'ongoing_editing_ownership',
+] as const;
+
 describe('Gemini provider schema (api/_lib/schema.ts)', () => {
   it('recursively matches canonical semanticMappingSchema for names, types, strictness, required/optional fields, and enums', () => {
     const schema = getGeminiMappingResponseSchema() as JsonSchemaNode;
@@ -137,10 +187,31 @@ describe('Gemini provider schema (api/_lib/schema.ts)', () => {
     assertRecursiveSchemaParity(semanticMappingSchema, schema, '$');
   });
 
-  it('includes all 8 capability IDs, all 31 decision IDs, and concrete option IDs excluding other/undecided', () => {
-    expect(CAPABILITY_IDS).toHaveLength(8);
-    expect(REGISTRY.decisions).toHaveLength(31);
-    expect(REGISTRY_DECISION_IDS).toEqual(REGISTRY.decisions.map((d) => d.id));
+  it('includes all 8 expected capability IDs, all 36 expected decision IDs, conditional links, and concrete option IDs excluding other/undecided', () => {
+    expect([...CAPABILITY_IDS]).toEqual([...EXPECTED_CANONICAL_CAPABILITY_IDS]);
+    expect(REGISTRY.decisions.map((d) => d.id)).toEqual([
+      ...EXPECTED_CANONICAL_DECISION_IDS,
+    ]);
+    expect(REGISTRY_DECISION_IDS).toEqual([...EXPECTED_CANONICAL_DECISION_IDS]);
+
+    expect(
+      REGISTRY.decisions.find((d) => d.id === 'order_customization_details')?.dependsOn
+    ).toEqual([
+      { decisionId: 'order_customization', optionIds: ['customization_required'] },
+    ]);
+    expect(
+      REGISTRY.decisions.find((d) => d.id === 'order_delivery_details')?.dependsOn
+    ).toEqual([{ decisionId: 'order_fulfillment', optionIds: ['delivery'] }]);
+    expect(
+      REGISTRY.decisions.find((d) => d.id === 'order_pickup_details')?.dependsOn
+    ).toEqual([
+      { decisionId: 'order_fulfillment', optionIds: ['pickup_collection'] },
+    ]);
+    expect(
+      REGISTRY.decisions.find((d) => d.id === 'payment_methods')?.dependsOn
+    ).toEqual([
+      { decisionId: 'payment_requirement', optionIds: ['online_checkout'] },
+    ]);
 
     for (const decision of REGISTRY.decisions) {
       for (const opt of decision.options ?? []) {
@@ -207,9 +278,11 @@ describe('Gemini provider schema (api/_lib/schema.ts)', () => {
 });
 
 describe('Registry-grounded Gemini prompt (api/_lib/prompt.ts)', () => {
-  it('projects all 8 capabilities and all 31 registry decisions dynamically from REGISTRY', () => {
+  it('projects all 8 capabilities and all 36 registry decisions dynamically from REGISTRY', () => {
     const prompt = buildSemanticMappingPrompt();
     expect(prompt).toBe(SEMANTIC_MAPPING_SYSTEM_PROMPT);
+    expect(prompt).toContain('## Curated Capability Modules (8)');
+    expect(prompt).toContain('## Canonical Registry Decision Nodes (36)');
 
     for (const cap of REGISTRY.capabilities) {
       expect(prompt).toContain(cap.id);

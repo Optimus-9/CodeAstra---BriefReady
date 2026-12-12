@@ -26,11 +26,16 @@ interface ClauseContext {
 const NON_COLLIDING_FIELD_REMAP: Record<string, string> = {
   booking_workflow: 'booking_capability',
   payment_requirement: 'online_payment_capability',
+  payment_methods: 'payment_methods_scope',
   payment_gateway: 'payment_gateway_scope',
   customer_authentication: 'customer_access_preference',
   staff_authentication: 'staff_access_preference',
   order_workflow: 'order_workflow_scope',
   order_fulfillment: 'order_fulfillment_scope',
+  order_delivery_details: 'order_delivery_details_scope',
+  order_pickup_details: 'order_pickup_details_scope',
+  order_customization: 'order_customization_scope',
+  order_customization_details: 'order_customization_details_scope',
 };
 
 const NEGATION_RE =
@@ -454,7 +459,7 @@ function isOptionSupportedByEvidence(
         }
         return hasAffirmativePattern(
           textPool,
-          /\b(?:pay\s+online|online\s+(?:payment|payments|checkout)|accept\s+payments?\s+online)\b/i
+          /\b(?:pay\s+(?:online|(?:via|with|by)\s+(?:card|cards|credit\s*card|debit\s*card|wallet|wallets|apple\s*pay|google\s*pay|upi|netbanking|bank\s+transfer|ach|sepa|stripe|razorpay|paypal))|online\s+(?:[\w/&-]+\s+){0,2}(?:payment|payments|checkout)|checkout\s+online|accept\s+(?:online\s+|digital\s+|electronic\s+)?payments?(?:\s+online)?)\b/i
         );
       }
       if (optionId === 'invoice_or_offline') {
@@ -490,6 +495,24 @@ function isOptionSupportedByEvidence(
     }
 
     case 'payment_methods': {
+      if (optionId === 'cards') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:card|cards|credit\s*card|debit\s*card|card\s*\/\s*wallet|visa|mastercard|amex)\b/i
+        );
+      }
+      if (optionId === 'digital_wallets') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:digital\s+wallets?|mobile\s+wallets?|e[\s-]?wallets?|wallets?|apple\s*pay|google\s*pay|paypal|card\s*\/\s*wallet)\b/i
+        );
+      }
+      if (optionId === 'bank_or_local_methods') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:bank\s+transfers?|netbanking|upi|ach|sepa|wire\s+transfers?|local\s+(?:payment\s+)?methods?|direct\s+debit)\b/i
+        );
+      }
       return hasAffirmativePattern(
         textPool,
         new RegExp(`\\b${optionId.replace(/_/g, '[\\s_/-]?')}\\b`, 'i')
@@ -534,6 +557,38 @@ function isOptionSupportedByEvidence(
       return true;
     }
 
+    case 'order_delivery_details': {
+      if (optionId === 'flat_local_delivery') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:flat[\s-]?rate(?:\s+local)?\s+delivery|fixed\s+(?:local\s+)?delivery\s+fee)\b/i
+        );
+      }
+      if (optionId === 'carrier_shipping_zones') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:carrier(?:\s*\/\s*zone[\s-]?based)?\s+shipping|shipping\s+zones?|zone[\s-]?based\s+shipping|rates?\s+by\s+(?:region|weight))\b/i
+        );
+      }
+      return true;
+    }
+
+    case 'order_pickup_details': {
+      if (optionId === 'single_store_hours') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:single\s+(?:pickup\s+)?location|one\s+location|store\s+hours)\b/i
+        );
+      }
+      if (optionId === 'scheduled_pickup_slots') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:scheduled\s+pickup\s+(?:windows?|slots?)|pickup\s+(?:time\s+)?slots?|collection\s+(?:time\s+)?slots?|multi[\s-]?location|multiple\s+locations?)\b/i
+        );
+      }
+      return true;
+    }
+
     case 'order_customization': {
       if (optionId === 'customization_required') {
         return hasAffirmativePattern(
@@ -544,7 +599,23 @@ function isOptionSupportedByEvidence(
       if (optionId === 'standard_only') {
         return hasAffirmativePattern(
           textPool,
-          /\b(?:standard\s+(?:items?|products?)\s+only|no\s+customization|off[\s-]?the[\s-]?shelf\s+only)\b/i
+          /\b(?:standard\s+(?:items?|products?|catalog\s+items?)\s+only|no\s+customization|off[\s-]?the[\s-]?shelf\s+only)\b/i
+        );
+      }
+      return true;
+    }
+
+    case 'order_customization_details': {
+      if (optionId === 'fixed_preset_options') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:fixed\s+(?:option|preset|variant|size|finish)\w*|preset\s+(?:options?|selectors?|variants?)|no\s+dynamic\s+pricing|fixed\s+pricing)\b/i
+        );
+      }
+      if (optionId === 'pricing_lead_time_rules') {
+        return hasAffirmativePattern(
+          textPool,
+          /\b(?:dynamic\s+pric(?:e|ing)|(?:adjust|affect|calculate)\w*\s+(?:item\s+)?pric(?:e|ing)|lead[\s-]?times?|turnaround\s+time)\b/i
         );
       }
       return true;
@@ -638,9 +709,9 @@ const NARROW_VALUE_CLAIM_RULES: readonly NarrowValueRule[] = [
     optionId: 'razorpay_or_local',
   },
   {
-    decisionIds: ['payment_requirement', 'payment_gateway'],
+    decisionIds: ['payment_requirement', 'payment_methods', 'payment_gateway'],
     valuePattern:
-      /\b(?:card\/wallet|credit\s*card|debit\s*card|cards?\s*(?:and|\/|or)\s*wallets?|wallets?|e[\s-]?wallet|digital\s+wallet|mobile\s+wallet|apple\s*pay|google\s*pay|paypal)\b/i,
+      /\b(?:card\/wallet|credit\s*card|debit\s*card|cards?\s*(?:and|\/|or)\s*wallets?|wallets?|e[\s-]?wallet|digital\s+wallet|mobile\s+wallet|apple\s*pay|google\s*pay|paypal|credit\s*\/\s*debit\s*cards?)\b/i,
     positiveOnly: true,
     optionDecisionId: 'payment_requirement',
     optionId: 'online_checkout',
@@ -649,6 +720,27 @@ const NARROW_VALUE_CLAIM_RULES: readonly NarrowValueRule[] = [
         contexts,
         /\b(?:card|cards|credit\s*card|debit\s*card|wallet|wallets|e[\s-]?wallet|digital\s+wallet|mobile\s+wallet|apple\s*pay|google\s*pay|card\s*\/\s*wallet)\b/i
       ),
+  },
+  {
+    decisionIds: ['payment_methods'],
+    valuePattern: /\b(?:credit\s*\/\s*debit\s*cards?|credit\s*cards?|debit\s*cards?|visa|mastercard)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'payment_methods',
+    optionId: 'cards',
+  },
+  {
+    decisionIds: ['payment_methods'],
+    valuePattern: /\b(?:digital\s+wallets?|mobile\s+wallets?|apple\s*pay|google\s*pay)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'payment_methods',
+    optionId: 'digital_wallets',
+  },
+  {
+    decisionIds: ['payment_methods'],
+    valuePattern: /\b(?:bank\s+transfers?|netbanking|upi|ach|sepa|local\s+(?:payment\s+)?methods?)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'payment_methods',
+    optionId: 'bank_or_local_methods',
   },
   {
     decisionIds: ['payment_requirement', 'payment_gateway'],
@@ -719,6 +811,48 @@ const NARROW_VALUE_CLAIM_RULES: readonly NarrowValueRule[] = [
       /\b(?:standard\s+(?:items?|products?)\s+only|no\s+customization|off[\s-]?the[\s-]?shelf\s+only)\b/i,
     optionDecisionId: 'order_customization',
     optionId: 'standard_only',
+  },
+  {
+    decisionIds: ['order_delivery_details'],
+    valuePattern: /\b(?:flat[\s-]?rate(?:\s+local)?\s+delivery|fixed\s+(?:local\s+)?delivery\s+fee)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'order_delivery_details',
+    optionId: 'flat_local_delivery',
+  },
+  {
+    decisionIds: ['order_delivery_details'],
+    valuePattern: /\b(?:carrier(?:\s*\/\s*zone[\s-]?based)?\s+shipping|shipping\s+zones?|zone[\s-]?based\s+shipping)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'order_delivery_details',
+    optionId: 'carrier_shipping_zones',
+  },
+  {
+    decisionIds: ['order_pickup_details'],
+    valuePattern: /\b(?:single\s+(?:pickup\s+)?location|store\s+hours)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'order_pickup_details',
+    optionId: 'single_store_hours',
+  },
+  {
+    decisionIds: ['order_pickup_details'],
+    valuePattern: /\b(?:scheduled\s+pickup|pickup\s+(?:time\s+)?slots?|multi[\s-]?location)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'order_pickup_details',
+    optionId: 'scheduled_pickup_slots',
+  },
+  {
+    decisionIds: ['order_customization_details'],
+    valuePattern: /\b(?:fixed\s+(?:option|preset)\s+selectors?|no\s+dynamic\s+pricing)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'order_customization_details',
+    optionId: 'fixed_preset_options',
+  },
+  {
+    decisionIds: ['order_customization_details'],
+    valuePattern: /\b(?:dynamic\s+pric(?:e|ing)|price\s*\/\s*lead[\s-]?time|lead[\s-]?time\s+rules?)\b/i,
+    positiveOnly: true,
+    optionDecisionId: 'order_customization_details',
+    optionId: 'pricing_lead_time_rules',
   },
 ];
 
@@ -888,7 +1022,6 @@ function normalizeExplicitItem(
         delete item.decisionId;
         delete item.selectedOptions;
       } else if (
-        removedOptions.length > 0 &&
         valueAssertsUnsupportedNarrowClaim(
           item.decisionId,
           item,

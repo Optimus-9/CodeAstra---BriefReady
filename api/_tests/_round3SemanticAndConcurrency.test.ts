@@ -432,9 +432,8 @@ describe('B1-B3: Semantic normalization & Round 2 overbinding reproduction', () 
     const broadPay = mapping.explicitItems.find((i) =>
       i.value.includes('Online payment')
     );
-    expect(broadPay?.decisionId).toBeUndefined();
-    expect(broadPay?.selectedOptions).toBeUndefined();
-    expect(broadPay?.field).not.toBe('payment_requirement');
+    expect(broadPay?.decisionId).toBe('payment_requirement');
+    expect(broadPay?.selectedOptions).toEqual(['online_checkout']);
     expect(broadPay?.status).toBe('Confirmed');
 
     const guessedStripe = mapping.explicitItems.find((i) =>
@@ -455,7 +454,10 @@ describe('B1-B3: Semantic normalization & Round 2 overbinding reproduction', () 
       reviewed.draftBrief.deliverablesChecklist.map((c) => c.label)
     ).toContain('Online payment support');
     expect(
-      reviewed.questions.some((q) => q.decisionId === 'payment_requirement')
+      reviewed.questions.some((q) => q.decisionId === 'payment_methods')
+    ).toBe(true);
+    expect(
+      reviewed.questions.some((q) => q.decisionId === 'payment_gateway')
     ).toBe(true);
   });
 
@@ -1799,9 +1801,8 @@ describe('Round 3 targeted semantic corrections (A-E)', () => {
     );
 
     const broadItem = netbankMap.explicitItems[0];
-    expect(broadItem?.decisionId).toBeUndefined();
-    expect(broadItem?.selectedOptions).toBeUndefined();
-    expect(broadItem?.field).toBe('online_payment_capability');
+    expect(broadItem?.decisionId).toBe('payment_requirement');
+    expect(broadItem?.selectedOptions).toEqual(['online_checkout']);
     expect(broadItem?.status).toBe('Confirmed');
 
     const cardItem = netbankMap.explicitItems[1];
@@ -1824,7 +1825,13 @@ describe('Round 3 targeted semantic corrections (A-E)', () => {
       reviewed.draftBrief.deliverablesChecklist.map((c) => c.label)
     ).toContain('Online netbanking and UPI payment support');
     expect(
-      reviewed.questions.some((q) => q.decisionId === 'payment_requirement')
+      reviewed.draftBrief.deliverablesChecklist.map((c) => c.label)
+    ).not.toContain('Online card/wallet checkout');
+    expect(
+      reviewed.questions.some((q) => q.decisionId === 'payment_methods')
+    ).toBe(true);
+    expect(
+      reviewed.questions.some((q) => q.decisionId === 'payment_gateway')
     ).toBe(true);
 
     // Positive control: explicit credit card / Apple Pay keeps narrow card/wallet checkout
