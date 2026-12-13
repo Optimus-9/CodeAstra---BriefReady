@@ -36,7 +36,10 @@ import {
   type ScopeLensLastAction,
 } from '../utils/scopeLensState';
 import {
+  ANSWERED_DECISION_TARGET_PREFIX,
+  answeredDecisionTargetValue,
   findNextPendingReviewTarget,
+  getAnsweredApplicableDecisions,
   getWorkflowReadinessSummary,
   groupReviewItems,
   isActionableReviewRequirement,
@@ -1282,15 +1285,23 @@ export function Questions({
   const submittingRef = useRef(false);
 
   const readiness = getWorkflowReadinessSummary(p);
+  const answeredTargets = getAnsweredApplicableDecisions(p);
   const question = p.questions.find((q) => q.id === questionId);
+  const answeredTarget = questionId.startsWith(ANSWERED_DECISION_TARGET_PREFIX)
+    ? answeredTargets.find(
+        (item) => answeredDecisionTargetValue(item.decision.id) === questionId
+      )
+    : undefined;
+  const targetExists = Boolean(question || answeredTarget);
+
   useEffect(() => {
-    if (questionId && !question) {
+    if (questionId && !targetExists) {
       setQuestionId('');
       setSelected([]);
       setAcceptedAsSufficient(false);
       setReviewed(false);
     }
-  }, [questionId, question]);
+  }, [questionId, targetExists]);
 
   useEffect(() => {
     submittingRef.current = false;
@@ -1299,7 +1310,9 @@ export function Questions({
     };
   }, [p]);
 
-  const node = question?.decisionId ? getDecisionNode(question.decisionId) : undefined;
+  const node = question?.decisionId
+    ? getDecisionNode(question.decisionId)
+    : answeredTarget?.decision;
   const includesOther = selected.includes('other');
   const includesUndecided = selected.includes('undecided');
   const openEndedChosen = selected.some((s) => {
@@ -1323,7 +1336,7 @@ export function Questions({
     reviewed &&
     !incompatible &&
     validOptions &&
-    (!questionId || !!question) &&
+    (!questionId || targetExists) &&
     (!node?.options?.length || selected.length > 0);
 
   function changeQuestion(id: string) {
@@ -1556,19 +1569,43 @@ export function Questions({
 
         <div className="stack">
           <Panel title="Record an actual client reply">
-            <label htmlFor="reply-question">Related question (optional)</label>
+            <label htmlFor="reply-question">Related question or answered decision (optional)</label>
             <select
               id="reply-question"
               value={questionId}
               onChange={(e) => changeQuestion(e.target.value)}
             >
               <option value="">General clarification / conflict</option>
-              {p.questions.map((q) => (
-                <option key={q.id} value={q.id}>
-                  {q.text}
-                </option>
-              ))}
+              {p.questions.length > 0 && (
+                <optgroup label="Prioritized open questions">
+                  {p.questions.map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {q.text}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {answeredTargets.length > 0 && (
+                <optgroup label="Previously answered decisions (record revision / conflict)">
+                  {answeredTargets.map((item) => {
+                    const value = answeredDecisionTargetValue(item.decision.id);
+                    return (
+                      <option key={value} value={value}>
+                        {item.decision.question} (Currently: {item.currentAnswerLabel})
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
             </select>
+            {answeredTarget && (
+              <Notice kind="warning">
+                <strong>Updating an answered decision:</strong> Currently confirmed as{' '}
+                <strong>{answeredTarget.currentAnswerLabel}</strong>. Recording a different option
+                or &ldquo;Undecided&rdquo; raises an explicit conflict in Conflicts rather than
+                silently overwriting confirmed scope.
+              </Notice>
+            )}
             {node?.options?.length ? (
               <Options
                 node={node}

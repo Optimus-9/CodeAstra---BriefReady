@@ -1,9 +1,15 @@
-import { REGISTRY, TO_BE_CONFIRMED } from '../engine';
+import {
+  REGISTRY,
+  TO_BE_CONFIRMED,
+  isItemConfirmedInScope,
+  reconcileScopeLens,
+} from '../engine';
 import type {
   CapabilityId,
   CapabilityState,
   ClarificationQuestion,
   ConflictFlag,
+  DecisionNode,
   EditableBriefField,
   ProjectState,
   RecordedReply,
@@ -335,6 +341,92 @@ export function getWorkflowReadinessSummary(project: ProjectState): WorkflowRead
     readinessLabel,
     recommendedView,
   };
+}
+
+export interface AnsweredDecisionTarget {
+  decision: DecisionNode;
+  selectedOptionIds: string[];
+  currentAnswerLabel: string;
+}
+
+export const ANSWERED_DECISION_TARGET_PREFIX = 'answered:';
+
+export function answeredDecisionTargetValue(decisionId: string): string {
+  return `${ANSWERED_DECISION_TARGET_PREFIX}${decisionId}`;
+}
+
+/**
+ * Computes currently applicable structured decisions that already have confirmed scope
+ * (either from verified source requirements or from prior client replies), excluding any
+ * unresolved/missing open questions. Uses canonical `reconcileScopeLens` rather than
+ * re-implementing applicability logic in the UI.
+ */
+export function getAnsweredApplicableDecisions(
+  project: ProjectState
+): AnsweredDecisionTarget[] {
+  const reconciliation = reconcileScopeLens(project, {});
+  const missingDecisionIds = new Set(
+    project.requirements
+      .filter((r) => !r.supersededBy && r.status === 'Missing' && r.decisionId)
+      .map((r) => r.decisionId!)
+  );
+  const openQuestionDecisionIds = new Set(
+    project.questions
+      .map((q) => q.decisionId)
+      .filter((id): id is string => Boolean(id))
+  );
+
+  const results: AnsweredDecisionTarget[] = [];
+
+  for (const entry of reconciliation.applicableDecisions) {
+    const d = entry.decision;
+    if (!d.options?.length) continue;
+    if (missingDecisionIds.has(d.id) || openQuestionDecisionIds.has(d.id)) continue;
+
+    const baselineIds = reconciliation.actualBaselineSelections[d.id] ?? [];
+    const confirmedReq = project.requirements.find(
+      (r) =>
+        isItemConfirmedInScope(r) &&
+        (r.decisionId === d.id || (!r.decisionId && r.field === d.field))
+    );
+    const hasReplyOrConcreteAnswer =
+      baselineIds.length > 0 ||
+      Boolean(
+        confirmedReq &&
+          (confirmedReq.id.startsWith('req_reply_') ||
+            Boolean(
+              confirmedReq.selectedOptions?.some(
+                (opt) => opt !== 'undecided' && opt !== 'other'
+              )
+            ) ||
+            (!confirmedReq.decisionId && confirmedReq.field === d.field))
+      );
+
+    if (!hasReplyOrConcreteAnswer) continue;
+
+    const selectedOptionIds =
+      baselineIds.length > 0
+        ? baselineIds
+        : [...(confirmedReq?.selectedOptions ?? [])];
+
+    const currentAnswerLabel =
+      baselineIds.length > 0
+        ? baselineIds
+            .map(
+              (optId) =>
+                d.options?.find((opt) => opt.id === optId)?.label ?? optId
+            )
+            .join(', ')
+        : confirmedReq?.value ?? 'Confirmed';
+
+    results.push({
+      decision: d,
+      selectedOptionIds,
+      currentAnswerLabel,
+    });
+  }
+
+  return results;
 }
 
 function isConfirmedHumanVerified(item: RequirementItem): boolean {

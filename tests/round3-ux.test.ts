@@ -17,8 +17,10 @@ import {
   TO_BE_CONFIRMED,
 } from '../src/engine';
 import {
+  answeredDecisionTargetValue,
   diffProjectStatesAfterReply,
   findNextPendingReviewTarget,
+  getAnsweredApplicableDecisions,
   getWorkflowReadinessSummary,
   groupReviewItems,
   isPendingRequirementReview,
@@ -290,5 +292,134 @@ describe('Round 3 UX — Guided Review & Client Clarification Workflow (U1–U6)
     const resolved = resolveConflict(conflicted, conflicted.conflicts[0].id, 'keep_original');
     expect(getWorkflowReadinessSummary(resolved).unresolvedConflicts).toBe(0);
     expect(resolved.originalRequest).toBe(SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText);
+  });
+
+  it('J5 regression: keeps resolved decisions out of open questions while surfacing answered still-applicable decisions for contradictory follow-up & explicit resolution', () => {
+    let base = evaluateProjectState({
+      originalRequest: SAMPLE_REQUEST_BY_ID.salon_scopelens.requestText,
+      mapping: MOCK_MAPPINGS.salon_scopelens,
+      mappingMode: 'ai',
+    });
+    for (const cap of base.capabilities) {
+      base = reviewCapability(base, cap.id, cap.actor, 'human_verified');
+    }
+    for (const req of base.requirements) {
+      if (isPendingRequirementReview(req)) {
+        base = reviewRequirementItem(base, req.id, 'human_verified', {
+          status: req.status === 'Unclear' ? 'Unclear' : 'Confirmed',
+        });
+      }
+    }
+
+    // Initially booking_workflow is open -> must NOT appear in answeredTargets
+    expect(getAnsweredApplicableDecisions(base)).toEqual([]);
+
+    // 1. Record structured reply resolving booking_workflow = manual_approval
+    const afterManual = recordClientReply(base, {
+      id: 'reply_j5_1',
+      decisionId: 'booking_workflow',
+      selectedOptions: ['manual_approval'],
+      text: 'Staff should approve requests manually.',
+      sourceNote: 'Client email #1',
+      timestamp: '2026-12-13T09:00:00Z',
+    });
+    expect(afterManual.questions.some((q) => q.decisionId === 'booking_workflow')).toBe(false);
+
+    // Ranked open questions stay strictly open; answered applicable list includes booking_workflow only
+    const answeredAfterManual = getAnsweredApplicableDecisions(afterManual);
+    expect(answeredAfterManual.map((a) => a.decision.id)).toEqual(['booking_workflow']);
+    expect(answeredAfterManual[0].currentAnswerLabel).toBe('Manual staff approval');
+    // Inactive/excluded decisions must NOT leak into answeredTargets or acquire unintended scope
+    expect(answeredAfterManual.some((a) => a.decision.id === 'slot_availability')).toBe(false);
+    expect(answeredAfterManual.some((a) => a.decision.id === 'customer_authentication')).toBe(false);
+
+    // Also answer a manual-branch child (staff_approval) so superseding booking_workflow later tests pruning
+    const afterStaffApproval = recordClientReply(afterManual, {
+      id: 'reply_j5_child',
+      decisionId: 'staff_approval',
+      selectedOptions: ['staff_queue_portal'],
+      text: 'Use staff portal queue.',
+      sourceNote: 'Client email #1b',
+      timestamp: '2026-12-13T09:02:00Z',
+    });
+    expect(getAnsweredApplicableDecisions(afterStaffApproval).map((a) => a.decision.id)).toEqual([
+      'booking_workflow',
+      'staff_approval',
+    ]);
+
+    const questionsHtml = renderToStaticMarkup(
+      createElement(Questions, {
+        p: afterStaffApproval,
+        onReply: () => true,
+        onResolve: () => {},
+        onNext: () => {},
+      })
+    );
+    expect(questionsHtml).toContain('Prioritized open questions');
+    expect(questionsHtml).toContain('Previously answered decisions (record revision / conflict)');
+    expect(questionsHtml).toContain(answeredDecisionTargetValue('booking_workflow'));
+    expect(questionsHtml).toContain('(Currently: Manual staff approval)');
+    // Resolved decision must NOT reappear in Ranked clarification questions panel
+    const rankedPart = questionsHtml.split('Record an actual client reply')[0];
+    expect(rankedPart).not.toContain('How should bookings be processed');
+
+    // 2. Contradictory follow-up targeting previously answered booking_workflow raises conflict & locks export
+    const contradicted = recordClientReply(afterStaffApproval, {
+      id: 'reply_j5_2',
+      decisionId: 'booking_workflow',
+      selectedOptions: ['live_reservation'],
+      text: 'Clients must book live slots instantly.',
+      sourceNote: 'Client call #2',
+      timestamp: '2026-12-13T09:05:00Z',
+    });
+    expect(contradicted.conflicts).toHaveLength(1);
+    expect(contradicted.conflicts[0].resolved).toBe(false);
+    expect(getWorkflowReadinessSummary(contradicted).unresolvedConflicts).toBe(1);
+    const briefBlockedHtml = renderToStaticMarkup(
+      createElement(Brief, { p: contradicted, onEdit: () => true, mode: 'fixture' })
+    );
+    expect(briefBlockedHtml).toMatch(/<button[^>]*disabled=""[^>]*>Copy reviewed brief<\/button>/);
+    expect(briefBlockedHtml).toContain('Unresolved conflicts: <strong>1</strong>');
+
+    // 3a. Keep original preserves manual_approval & staff_approval and both recorded replies
+    const kept = resolveConflict(contradicted, contradicted.conflicts[0].id, 'keep_original');
+    expect(getWorkflowReadinessSummary(kept).unresolvedConflicts).toBe(0);
+    expect(kept.recordedReplies.map((r) => r.id)).toEqual([
+      'reply_j5_1',
+      'reply_j5_child',
+      'reply_j5_2',
+    ]);
+    expect(getAnsweredApplicableDecisions(kept).map((a) => [a.decision.id, a.currentAnswerLabel])).toEqual([
+      ['booking_workflow', 'Manual staff approval'],
+      ['staff_approval', 'Staff dashboard approval queue'],
+    ]);
+
+    // 3b. Supersede with reply switches booking_workflow to Live slot reservation, prunes stale child staff_approval, updates open questions, and preserves provenance
+    const superseded = resolveConflict(
+      contradicted,
+      contradicted.conflicts[0].id,
+      'supersede_with_reply'
+    );
+    expect(getWorkflowReadinessSummary(superseded).unresolvedConflicts).toBe(0);
+    expect(superseded.recordedReplies.map((r) => r.id)).toEqual([
+      'reply_j5_1',
+      'reply_j5_child',
+      'reply_j5_2',
+    ]);
+    expect(getAnsweredApplicableDecisions(superseded).map((a) => [a.decision.id, a.currentAnswerLabel])).toEqual([
+      ['booking_workflow', 'Live slot reservation'],
+    ]);
+    expect(superseded.questions.some((q) => q.decisionId === 'slot_availability')).toBe(true);
+    expect(superseded.questions.some((q) => q.decisionId === 'reservation_state')).toBe(true);
+
+    // 4. Original constraint contradiction ("No customer accounts") continues working alongside
+    const sourceConflict = recordClientReply(superseded, {
+      id: 'reply_j5_orig_excl',
+      text: 'Customers must create accounts to book.',
+      sourceNote: 'Client email #3',
+      timestamp: '2026-12-13T09:10:00Z',
+    });
+    expect(sourceConflict.conflicts).toHaveLength(2);
+    expect(sourceConflict.conflicts.filter((c) => !c.resolved)).toHaveLength(1);
   });
 });
