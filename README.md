@@ -274,7 +274,7 @@ Round 3 executed across three parallel workstreams branched from official Round 
 
 - **Completed Implementation:** Expanded `registry.json` from `31` to `36` decisions (`order_customization`, `order_customization_details`, `order_delivery_details`, `order_pickup_details`, `payment_methods`), broadened `payment_requirement.online_checkout` to `"Online payment checkout"`, added actor/capability binding checks (`isActorCompatibleWithDecision`), separated partial broad facts from open choices (`E1`), distinguished `non_mandatory` customer access (`"without creating an account"`) from exclusion bans (`E4`), hardened contradictory-reply descendant pruning (`E6`), and switched `reconcileScopeLens` suppression diffs to compare unbounded full open question sets (`df58a23`).
 - **Offline Verification:** `tests/round3-engine.test.ts` (`12` tests) and `tests/round3-integration.test.ts` (`3` tests) pass (`0` failures).
-- **Pending Empirical Validation:** Comparative held-out evaluation against direct LLM prompting has **not yet been executed** (see [Section B](#b-comparative-evaluation-results-pending)).
+- **Incomplete Empirical Comparison:** The comparison component of Commitment 1 remains **incomplete** (`0 / 6` paired comparisons completed): when executed under its frozen protocol, generation stopped after `2 / 12` planned attempts due to an upstream provider `HTTP 503` failure on the direct LLM baseline (`1` successful `HTTP 200` execution on BriefReady; `0` retries; see [Section B](#b-comparative-evaluation-results)).
 
 ### Commitment 2 — Semantic Mapping Hardening & Provider Reliability (`round3/backend` · [`docs/round3/backend.md`](docs/round3/backend.md))
 
@@ -389,18 +389,20 @@ To maintain strict traceability across Round 3 milestones, verification results 
 
 ---
 
-### B. Comparative Evaluation Results *(Pending)*
+### B. Comparative Evaluation Results
 
-> **Status: PRE-EXECUTION PROTOCOL APPROVED — LIVE RESULTS OUTSTANDING** — Reference review and the pre-execution scoring protocol are approved, while live comparative evaluation results against direct LLM prompting remain **outstanding**. No speculative metric values, private held-out cases, gold annotations, private file paths, or raw evaluation artifacts are published here.
+> **Status: INCOMPLETE — STOPPED BY PREDEFINED PROTOCOL RULE (`0 / 6` COMPLETED PAIRS)** — The authorized six-case paired evaluation was executed under its frozen protocol against SHA `2fe0d9b59b08dfabe07403f5493a2d708a7353dd` and halted when the predefined stop rule triggered on an upstream provider failure. **No comparative performance metrics or superiority claims are established**, and the comparison component of Commitment 1 remains incomplete.
 
-When executed against frozen application SHA `2fe0d9b59b08dfabe07403f5493a2d708a7353dd`, planned primary metrics are:
-- **Supported proposed-fact precision**
-- **Explicit gold-fact recall**
-- **Critical-gap recall**
-- **Question relevance**
-- **Quote validity**
-- **Execution success/failure coverage**
-- **Latency and token usage** *(when available)*
+- **Protocol & Pre-Approved Reference Set:** Planned `6` paired synthetic cases (maximum `12` generation attempts, `0` retries). The reference set comprised `43` explicit fact units and `29` critical-gap groups, approved prior to execution through an AI-assisted internal human review.
+- **Execution Accounting (`2 / 12` attempts run · `10` unexecuted):**
+  - **BriefReady Condition:** `1` successful `HTTP 200` execution (`7139 ms` handler duration; `7648` prompt tokens, `1115` completion tokens, `8763` total tokens).
+  - **Direct LLM Condition:** `1` upstream `HTTP 503` failure, triggering the predefined stop rule before any pair could complete.
+  - **Completed Comparison Pairs / Retries:** **`0 / 6`** paired comparisons completed; **`0`** retries.
+- **Single BriefReady Execution Observations:**
+  - Produced `4` capability candidates, `23` requirement items, `8` clarification questions, and `4` blockers.
+  - All `8` requirement evidence quotations and all `4` capability quotations matched the source text verbatim.
+  - Observed limitations included conservative fulfillment downgrading and redundant pre-review clarification questions.
+- **Planned Metrics (Uncompared Across Conditions):** Supported proposed-fact precision, explicit gold-fact recall, critical-gap recall, question relevance, quote validity, execution success/failure coverage, and latency/token usage remain unmeasured comparatively; no private cases, gold annotations, or private artifacts are disclosed.
 
 ---
 
@@ -431,7 +433,7 @@ Two anonymized adult external participants (`P1`, `P2`) consented to observation
 - **Siddharth Nigam (`round3/engine`)** — Deterministic reasoning engine ownership ([`src/engine/`](src/engine/)), `36`-node canonical registry ([`src/engine/registry.json`](src/engine/registry.json)), canonical types ([`src/types/brief.ts`](src/types/brief.ts)), non-mutating **ScopeLens** & `reconcileScopeLens`, conflict descendant pruning, unbounded ScopeLens suppression diffs, and Round 2/3 engine regression suites ([`docs/round3/engine.md`](docs/round3/engine.md)).
 - **Sushovan Baksi (`round3/backend` & Release)** — Serverless AI mapping proxy ([`api/map-request.ts`](api/map-request.ts)), `gemini-3.5-flash-lite` adapter & V3 dynamic prompt (`api/_lib/`), strict shared schema ([`src/shared/mappingSchema.ts`](src/shared/mappingSchema.ts)), Round 3 deterministic `semanticNormalizer.ts` overbinding guard, per-instance concurrency guard, client error recovery ([`src/utils/mapRequest.ts`](src/utils/mapRequest.ts)), Node 24 ESM & Vercel Production/WAF release orchestration ([`docs/round3/backend.md`](docs/round3/backend.md)).
 - **Sneha Baidya (`round3/ux`)** — Frontend and UX workspace ownership ([`src/App.tsx`](src/App.tsx), [`src/components/Workspace.tsx`](src/components/Workspace.tsx)), capability-grouped Review Audit, `.workflow-bar`, canonical reply diffing ([`src/utils/guidedWorkflow.ts`](src/utils/guidedWorkflow.ts)), ScopeLens UX Refinement & impact presentation ([`src/utils/scopeLensState.ts`](src/utils/scopeLensState.ts)), privacy/consent & Manual Mode UX, `CopyBox` fallback recovery, UX/SSR/ScopeLens regression suites ([`docs/round3/ux.md`](docs/round3/ux.md)), and internal `15/15` Production acceptance verification.
-- **Coordinator-Led Integration & Final Release Work** — Controlled integration of the three Round 3 tracks onto `round3/integration` (`02ec9eb`), the integrated **J5** contradictory follow-up reply workflow correction & regression coverage (`14632a3`), the custom geometric SVG/ICO brand identity patch (`2fe0d9b`), anonymous Production/reproducibility verification, and separate orchestration of the pending private comparative evaluation.
+- **Coordinator-Led Integration & Final Release Work** — Controlled integration of the three Round 3 tracks onto `round3/integration` (`02ec9eb`), the integrated **J5** contradictory follow-up reply workflow correction & regression coverage (`14632a3`), the custom geometric SVG/ICO brand identity patch (`2fe0d9b`), anonymous Production/reproducibility verification, and execution of the comparative evaluation protocol (`stopped at 2/12 attempts` by provider `HTTP 503`).
 
 ### Responsible AI & Development Disclosures
 - **Free-Tier Data Usage & Adult Eligibility:** When using **Live AI**, requests go to Google Gemini's free-tier API, where Google may use submitted content and responses to improve products and services, and human reviewers may process submitted inputs ([`src/utils/privacy.ts`](src/utils/privacy.ts)). Only eligible adults (`18+`) in supported regions should run Live AI, using **synthetic or properly redacted requests only** (never PII, real client confidential documents, or credentials). After initial page assets load, **Offline Demo** and **Manual Mode** do not transmit project requests or review data off-device.
@@ -453,4 +455,4 @@ Two anonymized adult external participants (`P1`, `P2`) consented to observation
 2. **Interactive Binding Controls in Review Audit** letting reviewers approve an extracted feature while explicitly detaching or swapping an overbound `decisionId`.
 3. **Expanded Domain Registries** (e.g., B2B SaaS portals, mobile companion scopes, API/webhook integrations) built cleanly on the same data-driven registry contract.
 4. **Structured PDF / Issue-Tracker Exports** (Markdown checklist directly into GitHub Issues, Linear, or client approval PDFs).
-5. **Comparative Evaluation Publication & Addressing `U7` Formative Friction:** Publish live comparative results once executed against the approved protocol, and streamline manual quote capture, mode discoverability, client-facing terminology, and above-the-fold ScopeLens controls observed in `U7`.
+5. **Completed Comparative Evaluation & Addressing `U7` Formative Friction:** Execute all `6` paired comparative cases without early provider interruption (plus reduce conservative fulfillment downgrading and pre-review redundant clarification questions), and streamline manual quote capture, mode discoverability, client-facing terminology, and above-the-fold ScopeLens controls observed in `U7`.
