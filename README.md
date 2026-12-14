@@ -35,7 +35,7 @@
 13. [Backend Reliability, Privacy & Security Safeguards](#backend-reliability-privacy--security-safeguards)
 14. [Installation, Development, Testing & Build](#installation-development-testing--build)
 15. [Optional Live AI Environment Configuration](#optional-live-ai-environment-configuration)
-16. [Verification Evidence & Pending Evaluations](#verification-evidence--pending-evaluations)
+16. [Verification Evidence & Evaluations](#verification-evidence--evaluations)
 17. [Team Contributions & Responsible AI Disclosure](#team-contributions--responsible-ai-disclosure)
 18. [Known Limitations & Future Roadmap](#known-limitations--future-roadmap)
 
@@ -288,8 +288,8 @@ Round 3 executed across three parallel workstreams branched from official Round 
 > “Build a guided requirement-review workflow that prioritizes critical blockers, groups related evidence, tracks unresolved decisions and helps users work through complex client requests with less manual navigation. Improve the connection between client replies, resolved decisions and brief readiness so users can clearly understand what changed, what remains unanswered and what prevents final sign-off. Validate the improved workflow through structured usability testing with intended users, measuring clarification effort, review completion and question relevance.”
 
 - **Completed Implementation:** Added capability-grouped Evidence Review, `.workflow-bar`, **`Next pending review`** focus jump, 4-cause blocker diagnosis, canonical client-reply change diff (`diffProjectStatesAfterReply` in [`src/utils/guidedWorkflow.ts`](src/utils/guidedWorkflow.ts)), `Select fallback text` copy recovery, ScopeLens UX Refinement (`UX-SL1`–`UX-SL5` in [`src/utils/scopeLensState.ts`](src/utils/scopeLensState.ts)), contradictory follow-up reply selection (`14632a3`), and monogram/favicon branding (`2fe0d9b`).
-- **Automated & Browser Verification:** `tests/round3-ux.test.ts` (`6` tests), `tests/round3-ux-scopelens.test.ts` (`4` tests), plus anonymous unauthenticated headless Chrome E2E verification on Production (`https://briefready-teal.vercel.app/`).
-- **Pending Empirical Validation (`U7`):** Structured usability testing with genuine consented intended users has **not yet been executed** (see [Section C](#c-intended-user-usability-testing-u7-pending)).
+- **Automated, Acceptance & Browser Verification:** `tests/round3-ux.test.ts` (`6` tests), `tests/round3-ux-scopelens.test.ts` (`4` tests), anonymous unauthenticated headless Chrome E2E verification on Production (`https://briefready-teal.vercel.app/`), and Sneha Baidya's internal `15/15` Production acceptance pass (`0` failures, `0` untested checks).
+- **Formative Empirical Validation (`U7`):** Completed formative observation with two consented external adult participants (`P1`, `P2`) on SHA `2fe0d9b59b08dfabe07403f5493a2d708a7353dd` using genuine Manual Mode (`mean total time: 400.5s`, `mean question relevance: 4.5/5`, both completed all five tasks unassisted and copied the reviewed brief cleanly; see [Section C](#c-intended-user-usability-testing-u7)).
 
 ---
 
@@ -365,9 +365,9 @@ Secret-bearing local env files (`.env`, `.env.local`, `.env.*`) are excluded in 
 
 ---
 
-## Verification Evidence & Pending Evaluations
+## Verification Evidence & Evaluations
 
-To maintain strict traceability across Round 3 milestones, verification results explicitly distinguish the **pre-branding tested SHA `14632a3375f0704cff83179295093c1da8e8eb14`** from the **deployed branded application SHA `2fe0d9b59b08dfabe07403f5493a2d708a7353dd`** (which differs only by logo & favicon assets across `index.html`, `src/App.tsx`, `src/index.css`, `public/favicon.svg`, and `public/favicon.ico`) and the subsequent documentation-only commit updating `README.md`.
+To maintain strict traceability across Round 3 milestones, verification results explicitly distinguish the **pre-branding tested SHA `14632a3375f0704cff83179295093c1da8e8eb14`** from the **deployed branded application SHA `2fe0d9b59b08dfabe07403f5493a2d708a7353dd`** (which differs only by logo & favicon assets across `index.html`, `src/App.tsx`, `src/index.css`, `public/favicon.svg`, and `public/favicon.ico`) and subsequent documentation updates to `README.md`.
 
 ### A. Established Automated, Clean-Clone, Live AI & Production Verification
 
@@ -383,6 +383,7 @@ To maintain strict traceability across Round 3 milestones, verification results 
   - **Attempt 2 (Dec 14, 2026, `20:52:47.064 IST`):** `POST /api/map-request` succeeded with **`HTTP 200`** and a **`2080 ms`** function duration. Owner-observed interactive review completed all pending items (`5 → 0`), reduced open questions (`7 → 6`) and critical blockers (`4 → 3`), suppressed customer-authentication questions after reviewing customer account exclusion, preserved ScopeLens isolation, and exported reviewed Markdown cleanly. *(Two hosted invocations do not establish an uptime SLA or held-out accuracy rate.)*
 - **Final Branded Production Release Verification (`2fe0d9b59b08dfabe07403f5493a2d708a7353dd` → `dpl_AQHD1W7j2QC8BRaCM5FuoonhR1MJ`):**
   - **Keyless-Only Production Scope:** Final Production was verified anonymously through keyless workflows (`Offline Demo` and `Manual Mode`); **Live AI was not invoked again on final Production** (`0` outbound calls to `/api/map-request`).
+  - **Internal Team Acceptance (Sneha Baidya):** Personally confirmed **15 / 15** acceptance checks passed (`0` failures, `0` untested checks) on the final public Production website (`https://briefready-teal.vercel.app/`). Exact browser and viewport details were not supplied; this reflects internal acceptance testing rather than independent participant research.
   - **Platform, Security & Assets:** Anonymous HTTP `200` on `https://briefready-teal.vercel.app/`, `/favicon.svg` (`image/svg+xml`, `200`), `/favicon.ico` (`image/vnd.microsoft.icon`, `200`), historical/direct deployment URLs locked behind Vercel SSO (`302`), rollback target `dpl_GFwWUTnUcvu8Ps6vumA34oMswLN7` preserved, and all `3` WAF rules enforcing (`403` on un-referered API probes). Static inspection of the served Production client bundle found no exposed API key patterns (`AIzaSy`), internal evaluation paths, or direct provider endpoints *(confirming absence of exposed credentials in scanned assets rather than proving universal security)*.
   - **Anonymous Isolated Browser E2E Check:** Verified `28×28` px monogram at `1440×900` desktop and `24×24` px monogram at the mobile breakpoint (`504 px` minimum Chromium headless viewport width triggered on `resize_page(390, 844)`, with `scrollWidth <= innerWidth` and `0` console errors), full **Offline Demo** flow (`8/8` review approvals, ScopeLens sandbox + clear, `q_booking_workflow` reply, `822`-char Markdown & `795`-char Plain text clipboard export), and full synthetic **Manual Mode** veterinary clinic flow (`6/6` reviews, ScopeLens isolation, `q_booking_workflow` reply, `886`-char Markdown & `859`-char Plain text export).
 
@@ -390,7 +391,7 @@ To maintain strict traceability across Round 3 milestones, verification results 
 
 ### B. Comparative Evaluation Results *(Pending)*
 
-> **Status: PENDING** — Paired comparative evaluation on the held-out set against a direct LLM prompting baseline has **not yet been executed**. No speculative metric values, private held-out cases, gold annotations, private file paths, or raw evaluation artifacts are published here.
+> **Status: PRE-EXECUTION PROTOCOL APPROVED — LIVE RESULTS OUTSTANDING** — Reference review and the pre-execution scoring protocol are approved, while live comparative evaluation results against direct LLM prompting remain **outstanding**. No speculative metric values, private held-out cases, gold annotations, private file paths, or raw evaluation artifacts are published here.
 
 When executed against frozen application SHA `2fe0d9b59b08dfabe07403f5493a2d708a7353dd`, planned primary metrics are:
 - **Supported proposed-fact precision**
@@ -403,9 +404,25 @@ When executed against frozen application SHA `2fe0d9b59b08dfabe07403f5493a2d708a
 
 ---
 
-### C. Intended-User Usability Testing (`U7`) *(Pending)*
+### C. Intended-User Usability Testing (`U7`)
 
-> **Status: PENDING** — No genuine consented participant usability sessions have been conducted or submitted yet. The structured facilitator protocol and observation template for `U7` (targeting adult intended users on synthetic tasks) are defined in [`docs/round3/ux.md`](docs/round3/ux.md#L79-L109); genuine findings will be added only after real participant sessions are completed.
+Two anonymized adult external participants (`P1`, `P2`) consented to observation and tested the final application SHA `2fe0d9b59b08dfabe07403f5493a2d708a7353dd` using genuine **Manual Mode** (`0` Gemini calls; facilitator protocol in [`docs/round3/ux.md`](docs/round3/ux.md#L79-L109)). Both completed all five tasks unassisted and copied the reviewed brief cleanly:
+
+| Metric | P1 | P2 |
+|---|---:|---:|
+| **Primary workflow** | 275s | 342s |
+| **ScopeLens task** | 78s | 106s |
+| **Total elapsed** | 353s | 448s |
+| **Review actions** | 4 | 5 |
+| **Questions inspected** | 6 | 8 |
+| **Wrong turns** | 0 | 1 |
+| **Hints** | 0 | 0 |
+| **Question relevance** | 5/5 | 4/5 |
+| **Export success** | Yes | Yes |
+
+- **Aggregate Formative Measures:** Mean total time: **400.5 seconds** · Mean question relevance: **4.5 / 5**.
+- **ScopeLens Comprehension & Observed Friction:** Both participants understood hypothetical-state isolation and cleared ScopeLens simulations cleanly. Observed friction points were **manual quote capture**, **mode discoverability**, **technical vocabulary**, and **below-fold ScopeLens controls**.
+- **Study Scope Note:** This is a small formative evaluation, not a controlled experiment against Round 2. Exact session dates and participant browser configurations were not supplied.
 
 ---
 
@@ -413,7 +430,7 @@ When executed against frozen application SHA `2fe0d9b59b08dfabe07403f5493a2d708a
 
 - **Siddharth Nigam (`round3/engine`)** — Deterministic reasoning engine ownership ([`src/engine/`](src/engine/)), `36`-node canonical registry ([`src/engine/registry.json`](src/engine/registry.json)), canonical types ([`src/types/brief.ts`](src/types/brief.ts)), non-mutating **ScopeLens** & `reconcileScopeLens`, conflict descendant pruning, unbounded ScopeLens suppression diffs, and Round 2/3 engine regression suites ([`docs/round3/engine.md`](docs/round3/engine.md)).
 - **Sushovan Baksi (`round3/backend` & Release)** — Serverless AI mapping proxy ([`api/map-request.ts`](api/map-request.ts)), `gemini-3.5-flash-lite` adapter & V3 dynamic prompt (`api/_lib/`), strict shared schema ([`src/shared/mappingSchema.ts`](src/shared/mappingSchema.ts)), Round 3 deterministic `semanticNormalizer.ts` overbinding guard, per-instance concurrency guard, client error recovery ([`src/utils/mapRequest.ts`](src/utils/mapRequest.ts)), Node 24 ESM & Vercel Production/WAF release orchestration ([`docs/round3/backend.md`](docs/round3/backend.md)).
-- **Sneha Baidya (`round3/ux`)** — Frontend and UX workspace ownership ([`src/App.tsx`](src/App.tsx), [`src/components/Workspace.tsx`](src/components/Workspace.tsx)), capability-grouped Review Audit, `.workflow-bar`, canonical reply diffing ([`src/utils/guidedWorkflow.ts`](src/utils/guidedWorkflow.ts)), ScopeLens UX Refinement & impact presentation ([`src/utils/scopeLensState.ts`](src/utils/scopeLensState.ts)), privacy/consent & Manual Mode UX, `CopyBox` fallback recovery, and UX/SSR/ScopeLens regression suites ([`docs/round3/ux.md`](docs/round3/ux.md)).
+- **Sneha Baidya (`round3/ux`)** — Frontend and UX workspace ownership ([`src/App.tsx`](src/App.tsx), [`src/components/Workspace.tsx`](src/components/Workspace.tsx)), capability-grouped Review Audit, `.workflow-bar`, canonical reply diffing ([`src/utils/guidedWorkflow.ts`](src/utils/guidedWorkflow.ts)), ScopeLens UX Refinement & impact presentation ([`src/utils/scopeLensState.ts`](src/utils/scopeLensState.ts)), privacy/consent & Manual Mode UX, `CopyBox` fallback recovery, UX/SSR/ScopeLens regression suites ([`docs/round3/ux.md`](docs/round3/ux.md)), and internal `15/15` Production acceptance verification.
 - **Coordinator-Led Integration & Final Release Work** — Controlled integration of the three Round 3 tracks onto `round3/integration` (`02ec9eb`), the integrated **J5** contradictory follow-up reply workflow correction & regression coverage (`14632a3`), the custom geometric SVG/ICO brand identity patch (`2fe0d9b`), anonymous Production/reproducibility verification, and separate orchestration of the pending private comparative evaluation.
 
 ### Responsible AI & Development Disclosures
@@ -436,4 +453,4 @@ When executed against frozen application SHA `2fe0d9b59b08dfabe07403f5493a2d708a
 2. **Interactive Binding Controls in Review Audit** letting reviewers approve an extracted feature while explicitly detaching or swapping an overbound `decisionId`.
 3. **Expanded Domain Registries** (e.g., B2B SaaS portals, mobile companion scopes, API/webhook integrations) built cleanly on the same data-driven registry contract.
 4. **Structured PDF / Issue-Tracker Exports** (Markdown checklist directly into GitHub Issues, Linear, or client approval PDFs).
-5. **Comparative Benchmark & `U7` Participant Telemetry Publication** once final paired held-out evaluation and consented user studies conclude.
+5. **Comparative Evaluation Publication & Addressing `U7` Formative Friction:** Publish live comparative results once executed against the approved protocol, and streamline manual quote capture, mode discoverability, client-facing terminology, and above-the-fold ScopeLens controls observed in `U7`.
